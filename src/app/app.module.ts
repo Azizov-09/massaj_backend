@@ -18,7 +18,6 @@ import { NotificationsModule } from '../modules/notifications/notifications.modu
 import { FinanceModule } from '../modules/finance/finance.module';
 import { ClinicalModule } from '../modules/clinical/clinical.module';
 import { HealthModule } from '../modules/health/health.module';
-import { AnnouncementsModule } from '../modules/announcements/announcements.module';
 import { PlatformModule } from '../modules/platform/platform.module';
 import { PortalsModule } from '../modules/portals/portals.module';
 import { AnalyticsModule } from '../modules/analytics/analytics.module';
@@ -46,7 +45,6 @@ import { AppointmentsModule } from '../modules/appointments/appointments.module'
     FinanceModule,
     ClinicalModule,
     HealthModule,
-    AnnouncementsModule,
     PlatformModule,
     PortalsModule,
     AnalyticsModule,

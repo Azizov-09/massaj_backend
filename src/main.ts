@@ -95,7 +95,6 @@ async function bootstrap(): Promise<void> {
     .addTag('Services', 'Clinic therapy service catalog, duration, and price tiers')
     .addTag('Role Portals', 'Dedicated role-specific portals for parents and specialists')
     .addTag('Platform', 'Medical consents, document uploads, system settings, and audit logs')
-    .addTag('Announcements', 'System-wide broadcasts and parent notices')
     .addTag('Analytics', 'Executive KPIs, revenue trends, occupancy, and retention metrics')
     .addTag('Reports', 'Detailed administrative and clinical reporting')
     .addTag('Notifications', 'In-app notification feeds, preference management, and delivery analytics')

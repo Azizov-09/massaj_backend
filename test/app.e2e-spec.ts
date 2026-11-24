@@ -1020,44 +1020,6 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
     });
   });
 
-  describe('Announcements & Message Board', () => {
-    it('SUPER_ADMIN creates and publishes announcement to ALL_PARENTS', async () => {
-      const createRes = await request(app.getHttpServer())
-        .post('/api/v1/announcements')
-        .set('Authorization', `Bearer ${superAdminToken}`)
-        .send({
-          title: 'Holiday Schedule Notice',
-          message: 'The center will be open on public holidays with regular hours.',
-          audience: 'ALL_PARENTS',
-          sendInApp: true,
-          sendSms: false,
-        })
-        .expect(201);
-
-      const announcementId = createRes.body.id;
-
-      const pubRes = await request(app.getHttpServer())
-        .post(`/api/v1/announcements/${announcementId}/publish`)
-        .set('Authorization', `Bearer ${superAdminToken}`)
-        .expect(201);
-
-      expect(pubRes.body.status).toBe('PUBLISHED');
-
-      // Parent 1 can see published announcement in portal
-      const listRes = await request(app.getHttpServer())
-        .get('/api/v1/announcements/my')
-        .set('Authorization', `Bearer ${parentToken}`)
-        .expect(200);
-
-      expect(
-        listRes.body.some(
-          (recipient: { announcement?: { id?: string } }) =>
-            recipient.announcement?.id === announcementId,
-        ),
-      ).toBe(true);
-    });
-  });
-
   describe('Analytics & Reports', () => {
     it('GET /api/v1/analytics/dashboard returns accurate calculated aggregates', async () => {
       const res = await request(app.getHttpServer())
