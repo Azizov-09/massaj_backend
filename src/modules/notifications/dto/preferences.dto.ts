@@ -31,14 +31,4 @@ export class UpdateNotificationPreferencesDto {
   @IsOptional()
   @IsBoolean()
   progressInApp?: boolean;
-
-  @ApiPropertyOptional({ description: 'In-app notification for general announcements' })
-  @IsOptional()
-  @IsBoolean()
-  announcementInApp?: boolean;
-
-  @ApiPropertyOptional({ description: 'SMS notification for general announcements' })
-  @IsOptional()
-  @IsBoolean()
-  announcementSms?: boolean;
 }

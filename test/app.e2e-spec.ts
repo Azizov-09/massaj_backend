@@ -30,7 +30,6 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
   let paymentId: string;
   let lifecycleParentId: string;
   let lifecycleParentUserId: string;
-  let lifecycleSpecialistId: string;
   let lifecycleAdminUserId: string;
 
   beforeAll(async () => {
@@ -1138,58 +1137,44 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .expect(200);
     });
 
-    it('supports empty Specialist bio, ISO weekdays, status lifecycle, and scheduling restrictions', async () => {
-      const created = await request(app.getHttpServer())
+    it('returns 401 for anonymous retired route requests, 410 Gone for retired specialist management routes, and keeps specialist reads working', async () => {
+      await request(app.getHttpServer())
+        .post('/api/v1/specialists')
+        .send({})
+        .expect(401);
+
+      await request(app.getHttpServer())
+        .get('/api/v1/specialists')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+
+      const activeSpecialist = await request(app.getHttpServer())
+        .get(`/api/v1/specialists/${specialistProfileId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      expect(activeSpecialist.body.id).toBe(specialistProfileId);
+
+      await request(app.getHttpServer())
         .post('/api/v1/specialists')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          fullName: 'Lifecycle Specialist',
-          phone: '+998900000008',
-          password: testPassword,
-          specialization: 'Massage',
-          experienceYears: 3,
-          bio: '',
-          workingDays: [],
-        })
-        .expect(201);
-      lifecycleSpecialistId = created.body.id;
-      expect(created.body.bio).toBeNull();
-      expect(created.body.workingDays).toEqual([]);
-
+        .send({ fullName: 'Retired Specialist' })
+        .expect(410);
       await request(app.getHttpServer())
-        .post('/api/v1/appointments')
+        .patch(`/api/v1/specialists/${specialistProfileId}`)
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          childId,
-          parentId: parentProfileId,
-          specialistId: lifecycleSpecialistId,
-          serviceId,
-          startAt: '2030-01-07T09:00:00.000Z',
-        })
-        .expect(409);
-
-      const updatedSchedule = await request(app.getHttpServer())
-        .patch(`/api/v1/specialists/${lifecycleSpecialistId}`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ workingDays: [7, 6, 5, 4, 3, 2, 1] })
-        .expect(200);
-      expect(updatedSchedule.body.workingDays).toEqual([1, 2, 3, 4, 5, 6, 7]);
-
+        .send({ workingDays: [1, 2, 3] })
+        .expect(410);
       await request(app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({ phone: '+998900000008', password: testPassword })
-        .expect(200);
-      await request(app.getHttpServer())
-        .patch(`/api/v1/specialists/${lifecycleSpecialistId}/status`)
+        .patch(`/api/v1/specialists/${specialistProfileId}/status`)
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ status: 'INACTIVE' })
         .expect(410);
       await request(app.getHttpServer())
-        .post(`/api/v1/specialists/${lifecycleSpecialistId}/archive`)
+        .post(`/api/v1/specialists/${specialistProfileId}/archive`)
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(410);
       await request(app.getHttpServer())
-        .post(`/api/v1/specialists/${lifecycleSpecialistId}/restore`)
+        .post(`/api/v1/specialists/${specialistProfileId}/restore`)
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(410);
     });

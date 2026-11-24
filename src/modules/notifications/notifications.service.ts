@@ -194,7 +194,6 @@ export class NotificationsService {
     const fields: Partial<Record<NotificationType, keyof typeof preference>> = {
       PAYMENT: 'paymentSms',
       DEBT: 'debtSms',
-      ANNOUNCEMENT: 'announcementSms',
     };
     const field = fields[type];
     return field ? Boolean(preference[field]) : false;

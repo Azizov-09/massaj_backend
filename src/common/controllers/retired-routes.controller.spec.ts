@@ -1,4 +1,5 @@
 import { GoneException } from '@nestjs/common';
+import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { RetiredRoutesController } from './retired-routes.controller';
 
 describe('RetiredRoutesController', () => {
@@ -23,6 +24,15 @@ describe('RetiredRoutesController', () => {
     'archiveSpecialist',
     'restoreSpecialist',
   ];
+
+  it('remains protected by global JwtAuthGuard (not marked @Public)', () => {
+    expect(Reflect.getMetadata(IS_PUBLIC_KEY, RetiredRoutesController)).toBeUndefined();
+    for (const method of methods) {
+      expect(
+        Reflect.getMetadata(IS_PUBLIC_KEY, RetiredRoutesController.prototype[method]),
+      ).toBeUndefined();
+    }
+  });
 
   methods.forEach((method) => {
     it(`should throw GoneException (410) on ${String(method)}`, () => {
