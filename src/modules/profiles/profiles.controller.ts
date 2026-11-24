@@ -133,11 +133,12 @@ export class ProfilesController {
     return this.profiles.parentForUser(user.id);
   }
 
-  @Roles(Role.SPECIALIST)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.SPECIALIST)
   @Get('specialist/me')
   @ApiOperation({ summary: 'Get Current Authenticated Specialist Profile' })
   @ApiResponse({ status: 200, description: 'Current specialist profile.' })
+  @ApiResponse({ status: 409, description: 'Owner account has no linked specialist profile (OWNER_SPECIALIST_LINK_REQUIRED).' })
   meSpecialist(@CurrentUser() user: RequestUser) {
-    return this.profiles.specialistForUser(user.id);
+    return this.profiles.specialistForUser(user.id, user.role);
   }
 }

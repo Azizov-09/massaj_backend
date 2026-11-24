@@ -36,8 +36,8 @@ export class FinanceService {
   async recordPayment(dto: RecordPaymentDto, actorId: string) {
     try {
       const result = await this.runSerializable(async (tx) => {
-        const parent = await tx.parent.findFirst({
-          where: { OR: [{ id: dto.parentId }, { userId: dto.parentId }] },
+        const parent = await tx.parent.findUnique({
+          where: { id: dto.parentId },
           select: { id: true, userId: true },
         });
         if (!parent) throw new NotFoundException('Parent not found');
@@ -128,8 +128,8 @@ export class FinanceService {
     } catch (error) {
       if (this.isUnique(error)) {
         const duplicate = await this.prisma.payment.findUnique({ where: { idempotencyKey: dto.idempotencyKey } });
-        const parent = await this.prisma.parent.findFirst({
-          where: { OR: [{ id: dto.parentId }, { userId: dto.parentId }] },
+        const parent = await this.prisma.parent.findUnique({
+          where: { id: dto.parentId },
           select: { id: true },
         });
         if (
@@ -252,8 +252,8 @@ export class FinanceService {
     try {
       const result = await this.runSerializable(async (tx) => {
       const requestKey = `charge:${dto.idempotencyKey}`;
-      const parent = await tx.parent.findFirst({
-        where: { OR: [{ id: dto.parentId }, { userId: dto.parentId }] },
+      const parent = await tx.parent.findUnique({
+        where: { id: dto.parentId },
         include: { user: { select: { id: true, fullName: true } } },
       });
       if (!parent) throw new NotFoundException('Parent not found');
@@ -373,8 +373,8 @@ export class FinanceService {
         const requestKey = `charge:${dto.idempotencyKey}`;
         const [duplicate, parent] = await Promise.all([
           this.prisma.transaction.findUnique({ where: { idempotencyKey: requestKey } }),
-          this.prisma.parent.findFirst({
-            where: { OR: [{ id: dto.parentId }, { userId: dto.parentId }] },
+          this.prisma.parent.findUnique({
+            where: { id: dto.parentId },
             select: { id: true },
           }),
         ]);

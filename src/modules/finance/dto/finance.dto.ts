@@ -4,7 +4,7 @@ import { Type } from 'class-transformer';
 import { IsDateString, IsEnum, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from 'class-validator';
 
 export class RecordPaymentDto {
-  @ApiProperty({ description: 'Parent profile UUID (a User UUID is also resolved for backward compatibility)' })
+  @ApiProperty({ description: 'Parent profile UUID' })
   @IsUUID()
   parentId!: string;
 

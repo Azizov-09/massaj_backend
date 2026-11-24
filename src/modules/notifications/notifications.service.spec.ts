@@ -247,5 +247,20 @@ describe('NotificationsService (Preferences & Deduplication)', () => {
         { id: 'committed-notif' },
       );
     });
+
+    it('presents explicit recipientUserId equal to User.id across notification queries', async () => {
+      mockPrisma.notification.findMany.mockResolvedValue([
+        { id: 'n-1', userId: 'user-10', title: 'Alert', message: 'Text', deliveries: [] },
+      ]);
+      mockPrisma.notification.count.mockResolvedValue(1);
+
+      const list = await service.listForUser('user-10', 1, 20);
+      expect(mockPrisma.notification.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: 'user-10' } }),
+      );
+      expect(list.items[0]).toEqual(
+        expect.objectContaining({ id: 'n-1', userId: 'user-10', recipientUserId: 'user-10' }),
+      );
+    });
   });
 });

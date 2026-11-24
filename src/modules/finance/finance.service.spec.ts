@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { PaymentMethod, TransactionDirection, TransactionType } from '@prisma/client';
 import { validate } from 'class-validator';
 import { FinanceService } from './finance.service';
@@ -73,7 +73,7 @@ describe('FinanceService Unit Tests', () => {
       };
 
       mockPrisma.payment.findUnique.mockResolvedValue(existingPayment);
-      mockPrisma.parent.findFirst.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
+      mockPrisma.parent.findUnique.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
 
       const result = await service.recordPayment(
         {
@@ -94,7 +94,7 @@ describe('FinanceService Unit Tests', () => {
 
     it('creates Payment and atomic Transaction with idempotencyKey if new', async () => {
       mockPrisma.payment.findUnique.mockResolvedValue(null);
-      mockPrisma.parent.findFirst.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
+      mockPrisma.parent.findUnique.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
       mockPrisma.childParent.findUnique.mockResolvedValue({
         id: 'cp-1',
         parent: { userId: 'parent-user-id' },
@@ -136,7 +136,7 @@ describe('FinanceService Unit Tests', () => {
     });
 
     it('rejects an invalid parent-child relation before writing payment, ledger, or notification', async () => {
-      mockPrisma.parent.findFirst.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
+      mockPrisma.parent.findUnique.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
       mockPrisma.payment.findUnique.mockResolvedValue(null);
       mockPrisma.childParent.findUnique.mockResolvedValue(null);
 
@@ -154,7 +154,7 @@ describe('FinanceService Unit Tests', () => {
     });
 
     it('does not create a success notification when the ledger write fails', async () => {
-      mockPrisma.parent.findFirst.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
+      mockPrisma.parent.findUnique.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
       mockPrisma.payment.findUnique.mockResolvedValue(null);
       mockPrisma.childParent.findUnique.mockResolvedValue({
         id: 'cp-1',
@@ -182,7 +182,7 @@ describe('FinanceService Unit Tests', () => {
         if (attempts < 3) throw Object.assign(new Error('serialization conflict'), { code: 'P2034' });
         return cb(mockPrisma);
       });
-      mockPrisma.parent.findFirst.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
+      mockPrisma.parent.findUnique.mockResolvedValue({ id: 'p1', userId: 'parent-user-id' });
       mockPrisma.payment.findUnique.mockResolvedValue(null);
       mockPrisma.childParent.findUnique.mockResolvedValue({
         id: 'cp-1',
@@ -394,5 +394,73 @@ describe('RecordPaymentDto validation', () => {
     const dto = Object.assign(new RecordPaymentDto(), valid, override);
     const errors = await validate(dto);
     expect(errors.some((error) => error.property === property)).toBe(true);
+  });
+});
+
+describe('AUD-09: Strict Canonical Parent.id Lookup (No Fuzzy OR User.id Fallback)', () => {
+  let service: FinanceService;
+  let mockPrisma: any;
+  let mockNotifications: any;
+
+  beforeEach(() => {
+    mockPrisma = {
+      $transaction: jest.fn(async (cb: any) => (typeof cb === 'function' ? cb(mockPrisma) : Promise.all(cb))),
+      payment: { findUnique: jest.fn(), create: jest.fn() },
+      transaction: { findUnique: jest.fn(), create: jest.fn(), findMany: jest.fn() },
+      childParent: { findUnique: jest.fn() },
+      parent: { findUnique: jest.fn(), findFirst: jest.fn() },
+      activityLog: { create: jest.fn() },
+    };
+    mockNotifications = { create: jest.fn(), emitRealtimeNotification: jest.fn() };
+    service = new FinanceService(
+      mockPrisma as unknown as PrismaService,
+      mockNotifications as unknown as NotificationsService,
+    );
+  });
+
+  it('recordPayment queries parent strictly by Parent.id without findFirst OR fallback', async () => {
+    mockPrisma.parent.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.recordPayment(
+        {
+          parentId: 'user-id-not-parent-id',
+          childId: 'child-1',
+          amount: 100_000,
+          method: PaymentMethod.CASH,
+          idempotencyKey: 'strict-parent-pay-key',
+        },
+        'admin-1',
+      ),
+    ).rejects.toThrow(NotFoundException);
+
+    expect(mockPrisma.parent.findUnique).toHaveBeenCalledWith({
+      where: { id: 'user-id-not-parent-id' },
+      select: { id: true, userId: true },
+    });
+    expect(mockPrisma.parent.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('recordCharge queries parent strictly by Parent.id without findFirst OR fallback', async () => {
+    mockPrisma.parent.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.recordCharge(
+        {
+          parentId: 'user-id-not-parent-id',
+          childId: 'child-1',
+          amount: 150_000,
+          description: 'Session charge',
+          idempotencyKey: 'strict-parent-charge-key',
+        },
+        'admin-1',
+      ),
+    ).rejects.toThrow(NotFoundException);
+
+    expect(mockPrisma.parent.findUnique).toHaveBeenCalledWith({
+      where: { id: 'user-id-not-parent-id' },
+      include: { user: { select: { id: true, fullName: true } } },
+    });
+    expect(mockPrisma.parent.findFirst).not.toHaveBeenCalled();
   });
 });

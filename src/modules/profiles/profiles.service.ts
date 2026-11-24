@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Role, SpecialistStatus, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
+import { presentLinkedChild } from '../../common/presenters/child.presenter';
 import { PrismaService } from '../../database/prisma.service';
 import { normalizeUzbekPhone } from '../../common/utils/phone.util';
 import { CreateParentDto, CreateSpecialistDto, UpdateParentDto, UpdateSpecialistDto } from './dto/profiles.dto';
@@ -209,11 +210,28 @@ export class ProfilesService {
       where: { id },
       include: {
         user: { select: { id: true, fullName: true, phone: true, status: true, createdAt: true } },
-        children: { include: { child: true } },
+        children: {
+          include: {
+            child: {
+              include: {
+                parents: { select: { id: true, parentId: true, isPrimary: true } },
+              },
+            },
+          },
+        },
       },
     });
     if (!parent) throw new NotFoundException('Parent not found');
-    return parent;
+    return {
+      ...parent,
+      parentId: parent.id,
+      authUserId: parent.user.id,
+      user: {
+        ...parent.user,
+        authUserId: parent.user.id,
+      },
+      children: parent.children.map((link) => presentLinkedChild(link)),
+    };
   }
 
   async getSpecialist(id: string) {
@@ -363,16 +381,43 @@ export class ProfilesService {
       include: { user: { select: { id: true, fullName: true, phone: true, status: true } } },
     });
     if (!parent) throw new NotFoundException('Parent profile not found');
-    return parent;
+    return {
+      ...parent,
+      parentId: parent.id,
+      authUserId: parent.user.id,
+      user: {
+        ...parent.user,
+        authUserId: parent.user.id,
+      },
+    };
   }
 
-  async specialistForUser(userId: string) {
+  async specialistForUser(userId: string, role?: Role) {
     const specialist = await this.prisma.specialist.findUnique({
       where: { userId },
-      include: { user: { select: { id: true, fullName: true, phone: true, status: true } } },
+      include: { user: { select: { id: true, fullName: true, phone: true, role: true, status: true } } },
     });
-    if (!specialist) throw new NotFoundException('Specialist profile not found');
-    return specialist;
+    if (!specialist) {
+      if (role === Role.SUPER_ADMIN || role === Role.ADMIN) {
+        throw new ConflictException({
+          code: 'OWNER_SPECIALIST_LINK_REQUIRED',
+          message: 'Owner account is not linked to a Specialist profile',
+        });
+      }
+      throw new NotFoundException({
+        code: 'SPECIALIST_PROFILE_NOT_FOUND',
+        message: 'Specialist profile not found',
+      });
+    }
+    return {
+      ...specialist,
+      specialistId: specialist.id,
+      authUserId: specialist.user.id,
+      user: {
+        ...specialist.user,
+        authUserId: specialist.user.id,
+      },
+    };
   }
 
   private isUniqueError(error: unknown): boolean {

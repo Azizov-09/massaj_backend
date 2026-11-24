@@ -65,8 +65,9 @@ export class NotificationsService {
 
     // Only broadcast immediately if NOT running inside an external transaction.
     // If inside a transaction, callers invoke emitRealtimeNotification post-commit to prevent rollback leaks.
+    const presented = this.presentNotification(notification);
     if (tx === this.prisma) {
-      this.realtime?.emitToUser(input.userId, 'notification:new', notification);
+      this.realtime?.emitToUser(input.userId, 'notification:new', presented);
     }
 
     // Queue SMS delivery if allowed and preference permits
@@ -88,63 +89,80 @@ export class NotificationsService {
       });
     }
 
-    return notification;
+    return presented;
   }
 
-  emitRealtimeNotification(userId: string, notification: unknown): void {
-    this.realtime?.emitToUser(userId, 'notification:new', notification);
+  emitRealtimeNotification(recipientUserId: string, notification: unknown): void {
+    this.realtime?.emitToUser(recipientUserId, 'notification:new', notification);
   }
 
-  async listForUser(userId: string, page: number, limit: number) {
+  async listForUser(recipientUserId: string, page: number, limit: number) {
     const [items, total] = await this.prisma.$transaction([
       this.prisma.notification.findMany({
-        where: { userId },
+        where: { userId: recipientUserId },
         include: { deliveries: { select: { channel: true, status: true } } },
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
       }),
-      this.prisma.notification.count({ where: { userId } }),
+      this.prisma.notification.count({ where: { userId: recipientUserId } }),
     ]);
-    return { items, meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+    return {
+      items: items.map((item) => this.presentNotification(item)),
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    };
   }
 
-  async getOne(id: string, userId: string) {
+  async getOne(id: string, recipientUserId: string) {
     const notification = await this.prisma.notification.findFirst({
-      where: { id, userId },
+      where: { id, userId: recipientUserId },
       include: { deliveries: { select: { channel: true, status: true, sentAt: true } } },
     });
     if (!notification) throw new NotFoundException('Notification not found');
-    return notification;
+    return this.presentNotification(notification);
   }
 
-  async unreadCount(userId: string): Promise<{ count: number }> {
-    const count = await this.prisma.notification.count({ where: { userId, readAt: null } });
+  async unreadCount(recipientUserId: string): Promise<{ count: number }> {
+    const count = await this.prisma.notification.count({ where: { userId: recipientUserId, readAt: null } });
     return { count };
   }
 
-  async markRead(id: string, userId: string) {
-    const item = await this.prisma.notification.findFirst({ where: { id, userId } });
+  async markRead(id: string, recipientUserId: string) {
+    const item = await this.prisma.notification.findFirst({ where: { id, userId: recipientUserId } });
     if (!item) throw new NotFoundException('Notification not found');
-    return this.prisma.notification.update({ where: { id }, data: { readAt: item.readAt ?? new Date() } });
+    const updated = await this.prisma.notification.update({ where: { id }, data: { readAt: item.readAt ?? new Date() } });
+    return this.presentNotification(updated);
   }
 
-  async markAllRead(userId: string) {
+  async markAllRead(recipientUserId: string) {
     const now = new Date();
-    await this.prisma.notification.updateMany({ where: { userId, readAt: null }, data: { readAt: now } });
+    await this.prisma.notification.updateMany({ where: { userId: recipientUserId, readAt: null }, data: { readAt: now } });
     return { success: true };
   }
 
-  preferences(userId: string) {
-    return this.prisma.notificationPreference.upsert({ where: { userId }, create: { userId }, update: {} });
+  preferences(recipientUserId: string) {
+    return this.prisma.notificationPreference.upsert({
+      where: { userId: recipientUserId },
+      create: { userId: recipientUserId },
+      update: {},
+    });
   }
 
-  updatePreferences(userId: string, dto: UpdateNotificationPreferencesDto) {
+  updatePreferences(recipientUserId: string, dto: UpdateNotificationPreferencesDto) {
     return this.prisma.notificationPreference.upsert({
-      where: { userId },
-      create: { userId, ...dto },
+      where: { userId: recipientUserId },
+      create: { userId: recipientUserId, ...dto },
       update: dto,
     });
+  }
+
+  private presentNotification<T extends { userId: string }>(
+    notification: T,
+  ): T & { recipientUserId: string } {
+    return {
+      ...notification,
+      recipientUserId: notification.userId,
+    };
   }
 
   async deliveryAnalytics() {

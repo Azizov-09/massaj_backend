@@ -83,7 +83,7 @@ export class ChildrenController {
   @Post(':childId/parents/:parentId')
   @ApiOperation({ summary: 'Link Parent to Child' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
-  @ApiParam({ name: 'parentId', description: 'Parent user UUID' })
+  @ApiParam({ name: 'parentId', description: 'Parent profile UUID' })
   @ApiResponse({ status: 201, description: 'Parent linked successfully.' })
   link(
     @Param('childId') childId: string,
@@ -98,7 +98,7 @@ export class ChildrenController {
   @Patch(':childId/parents/:parentId')
   @ApiOperation({ summary: 'Update Parent Relationship Link' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
-  @ApiParam({ name: 'parentId', description: 'Parent user UUID' })
+  @ApiParam({ name: 'parentId', description: 'Parent profile UUID' })
   @ApiResponse({ status: 200, description: 'Link updated.' })
   updateLink(
     @Param('childId') childId: string,
@@ -113,7 +113,7 @@ export class ChildrenController {
   @Delete(':childId/parents/:parentId')
   @ApiOperation({ summary: 'Unlink Parent From Child' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
-  @ApiParam({ name: 'parentId', description: 'Parent user UUID' })
+  @ApiParam({ name: 'parentId', description: 'Parent profile UUID' })
   @ApiResponse({ status: 200, description: 'Parent unlinked.' })
   unlink(
     @Param('childId') childId: string,

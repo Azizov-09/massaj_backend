@@ -33,10 +33,13 @@ export class NotificationsController {
   constructor(private readonly notifications: NotificationsService) {}
 
   @Get('notifications')
-  @ApiOperation({ summary: 'List User Notifications', description: 'Lists authenticated user in-app notifications with pagination.' })
+  @ApiOperation({
+    summary: 'List User Notifications',
+    description: 'Lists authenticated recipient (User.id, never Parent.id) in-app notifications with pagination.',
+  })
   @ApiResponse({ status: 200, description: 'Paginated notifications list.' })
-  list(@CurrentUser() user: RequestUser, @Query() query: NotificationPageDto) {
-    return this.notifications.listForUser(user.id, query.page, query.limit);
+  list(@CurrentUser() recipient: RequestUser, @Query() query: NotificationPageDto) {
+    return this.notifications.listForUser(recipient.id, query.page, query.limit);
   }
 
   @Get('notifications/unread-count')

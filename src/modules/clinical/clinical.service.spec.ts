@@ -202,6 +202,24 @@ describe('ClinicalService', () => {
     )).rejects.toThrow(ForbiddenException);
     expect(prisma.assessment.update).not.toHaveBeenCalled();
   });
+
+  it('rejects owner creating assessment without specialistId when owner has no linked Specialist profile', async () => {
+    prisma.specialist.findUnique.mockResolvedValue(null);
+
+    try {
+      await service.createAssessment(
+        { childId: 'child-1', professionalObservation: 'Observation' },
+        admin,
+      );
+      fail('Expected ForbiddenException');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect((error as ForbiddenException).getResponse()).toEqual(
+        expect.objectContaining({ code: 'OWNER_SPECIALIST_LINK_REQUIRED' }),
+      );
+    }
+    expect(prisma.assessment.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('CreateAssessmentDto', () => {
