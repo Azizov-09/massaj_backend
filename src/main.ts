@@ -87,7 +87,6 @@ async function bootstrap(): Promise<void> {
     })
     .addTag('Authentication', 'Login, token refresh, multi-device logout, and password change')
     .addTag('Admins', 'Administrator account management — create, list, update, archive (SUPER_ADMIN only)')
-    .addTag('Employees', 'Non-medical staff management — receptionist, nurse, accountant, etc.')
     .addTag('Profiles', 'Admin, Specialist, and Parent account profile operations')
     .addTag('Children', 'Child records, intake profiles, and parental custody delegation')
     .addTag('Appointments', 'Course scheduling, calendar visibility, and appointment lifecycle')

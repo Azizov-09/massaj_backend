@@ -1283,50 +1283,5 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .set('Authorization', `Bearer ${superAdminToken}`)
         .expect(200);
     });
-
-    it('manages phone-only Employee lifecycle and rejects duplicate phones', async () => {
-      const created = await request(app.getHttpServer())
-        .post('/api/v1/employees')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          fullName: 'Lifecycle Employee',
-          position: 'Receptionist',
-          phone: '90 000 00 11',
-        })
-        .expect(201);
-      expect(created.body.phone).toBe('+998900000011');
-      expect(created.body.email).toBeUndefined();
-
-      await request(app.getHttpServer())
-        .post('/api/v1/employees')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          fullName: 'Duplicate Employee',
-          position: 'Receptionist',
-          phone: '+998900000011',
-        })
-        .expect(409);
-      await request(app.getHttpServer())
-        .post(`/api/v1/employees/${created.body.id}/deactivate`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      await request(app.getHttpServer())
-        .post(`/api/v1/employees/${created.body.id}/activate`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      await request(app.getHttpServer())
-        .post(`/api/v1/employees/${created.body.id}/archive`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      const list = await request(app.getHttpServer())
-        .get('/api/v1/employees')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      expect(list.body.items.some((item: { id: string }) => item.id === created.body.id)).toBe(false);
-      await request(app.getHttpServer())
-        .post(`/api/v1/employees/${created.body.id}/restore`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-    });
   });
 });
