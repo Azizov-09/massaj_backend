@@ -5,7 +5,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
-import { AppointmentStatus, AttendanceStatus, Prisma, Role } from '@prisma/client';
+import { AppointmentStatus, AttendanceStatus, Prisma, Role, SpecialistStatus } from '@prisma/client';
 import { AccessService } from '../../common/services/access.service';
 import { RequestUser } from '../../common/types/request-user.type';
 import { PrismaService } from '../../database/prisma.service';
@@ -417,7 +417,20 @@ export class ClinicalService {
 
   private async resolveSpecialist(requestedId: string | undefined, user: RequestUser): Promise<string> {
     if (user.role === Role.SPECIALIST) return this.access.currentSpecialistId(user.id);
-    if ((user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN) && requestedId) return requestedId;
+    if (user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN) {
+      if (requestedId) return requestedId;
+      const linked = await this.prisma.specialist.findUnique({
+        where: { userId: user.id },
+        select: { id: true, status: true },
+      });
+      if (!linked || linked.status !== SpecialistStatus.ACTIVE) {
+        throw new ForbiddenException({
+          code: 'OWNER_SPECIALIST_LINK_REQUIRED',
+          message: 'Owner account is not linked to an active Specialist profile',
+        });
+      }
+      return linked.id;
+    }
     throw new ForbiddenException('A specialist profile is required');
   }
 

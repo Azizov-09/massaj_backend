@@ -44,6 +44,12 @@ export class AccessService {
   }
   async currentSpecialistId(userId: string): Promise<string> {
     const specialist = await this.prisma.specialist.findUnique({ where: { userId }, select: { id: true, status: true } });
-    if (!specialist || specialist.status !== 'ACTIVE') throw new ForbiddenException('An active specialist profile is required'); return specialist.id;
+    if (!specialist || specialist.status !== 'ACTIVE') {
+      throw new ForbiddenException({
+        code: 'SPECIALIST_LINK_REQUIRED',
+        message: 'An active specialist profile is required',
+      });
+    }
+    return specialist.id;
   }
 }

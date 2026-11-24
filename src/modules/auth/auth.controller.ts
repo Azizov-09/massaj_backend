@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, HttpCode, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Patch, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -11,7 +11,7 @@ import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { RequestUser } from '../../common/types/request-user.type';
-import { ChangePasswordDto, LoginDto, RefreshDto } from './dto/login.dto';
+import { ChangePasswordDto, LoginDto, RefreshDto, UpdateSelfProfileDto } from './dto/login.dto';
 import { AuthService } from './auth.service';
 import { durationToMilliseconds, trustedFrontendOrigins } from '../../common/utils/http-config.util';
 
@@ -109,6 +109,33 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Current password incorrect or unauthorized.' })
   async changePassword(@CurrentUser() user: RequestUser, @Body() dto: ChangePasswordDto): Promise<void> {
     await this.auth.changePassword(user.id, dto.currentPassword, dto.newPassword);
+  }
+
+  @ApiBearerAuth()
+  @Get('me')
+  @ApiOperation({
+    summary: 'Get Current User Profile',
+    description: 'Returns canonical identity and profile fields for the authenticated JWT user.',
+  })
+  @ApiResponse({ status: 200, description: 'Authenticated user profile.' })
+  @ApiResponse({ status: 401, description: 'Unauthorized.' })
+  me(@CurrentUser() user: RequestUser) {
+    return this.auth.getMe(user.id);
+  }
+
+  @ApiBearerAuth()
+  @Patch('me')
+  @ApiOperation({
+    summary: 'Update Current User Profile',
+    description: 'Updates only fullName and phone for the authenticated JWT user.',
+  })
+  @ApiBody({ type: UpdateSelfProfileDto })
+  @ApiResponse({ status: 200, description: 'Profile updated successfully.' })
+  @ApiResponse({ status: 400, description: 'Validation error or non-whitelisted field rejected.' })
+  @ApiResponse({ status: 401, description: 'Unauthorized.' })
+  @ApiResponse({ status: 409, description: 'Phone number already registered.' })
+  updateMe(@CurrentUser() user: RequestUser, @Body() dto: UpdateSelfProfileDto) {
+    return this.auth.updateMe(user.id, dto);
   }
 
   private setRefreshCookie(response: Response, refreshToken: string): void {

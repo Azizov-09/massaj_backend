@@ -1,4 +1,4 @@
-import { All, Controller, GoneException, Patch, Post } from '@nestjs/common';
+import { All, Controller, Get, GoneException, Patch, Post } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 
 @ApiExcludeController()
@@ -74,6 +74,42 @@ export class RetiredRoutesController {
 
   @Post('specialists/:id/restore')
   restoreSpecialist() {
+    this.retired();
+  }
+
+  // ── Retired Multi-Admin Routes (PATCH /admins/:id stays temporarily until frontend migrates) ──
+  @Post('admins')
+  createAdmin() {
+    this.retired();
+  }
+
+  @Get('admins')
+  listAdmins() {
+    this.retired();
+  }
+
+  @Get('admins/:id')
+  getAdmin() {
+    this.retired();
+  }
+
+  @Post('admins/:id/archive')
+  archiveAdmin() {
+    this.retired();
+  }
+
+  @Post('admins/:id/activate')
+  activateAdmin() {
+    this.retired();
+  }
+
+  @Post('admins/:id/deactivate')
+  deactivateAdmin() {
+    this.retired();
+  }
+
+  @Post('admins/:id/restore')
+  restoreAdmin() {
     this.retired();
   }
 }

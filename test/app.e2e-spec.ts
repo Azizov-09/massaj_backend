@@ -30,7 +30,6 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
   let paymentId: string;
   let lifecycleParentId: string;
   let lifecycleParentUserId: string;
-  let lifecycleAdminUserId: string;
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -1179,45 +1178,63 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .expect(410);
     });
 
-    it('manages Admin lifecycle and blocks ordinary Admin from changing SUPER_ADMIN', async () => {
-      const created = await request(app.getHttpServer())
-        .post('/api/v1/admins')
-        .set('Authorization', `Bearer ${superAdminToken}`)
-        .send({
-          fullName: 'Lifecycle Admin',
-          phone: '+998900000009',
-          password: testPassword,
-          role: 'ADMIN',
-        })
-        .expect(201);
-      lifecycleAdminUserId = created.body.id;
-      expect(created.body.email).toBeUndefined();
+    it('supports self-profile GET/PATCH /auth/me, preserves PATCH /admins/:id bridge with SUPER_ADMIN guards, and retires multi-admin lifecycle routes', async () => {
+      const meRes = await request(app.getHttpServer())
+        .get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${parentToken}`)
+        .expect(200);
+      expect(meRes.body.authUserId).toBeDefined();
+      expect(meRes.body.parentId).toBe(parentProfileId);
+      expect(meRes.body.passwordHash).toBeUndefined();
+
+      await request(app.getHttpServer())
+        .patch('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${parentToken}`)
+        .send({ role: 'SUPER_ADMIN', fullName: 'Escalated' })
+        .expect(400);
 
       const superAdmin = await prisma.user.findFirstOrThrow({ where: { role: Role.SUPER_ADMIN } });
       await request(app.getHttpServer())
-        .post(`/api/v1/admins/${superAdmin.id}/deactivate`)
+        .patch(`/api/v1/admins/${superAdmin.id}`)
         .set('Authorization', `Bearer ${adminToken}`)
+        .send({ fullName: 'Blocked Ordinary Admin' })
         .expect(403);
+
       await request(app.getHttpServer())
-        .post(`/api/v1/admins/${lifecycleAdminUserId}/deactivate`)
+        .patch(`/api/v1/admins/${superAdmin.id}`)
         .set('Authorization', `Bearer ${superAdminToken}`)
-        .expect(200);
+        .send({ status: 'INACTIVE' })
+        .expect(403);
+
       await request(app.getHttpServer())
-        .post('/api/v1/auth/login')
-        .send({ phone: '+998900000009', password: testPassword })
-        .expect(401);
-      await request(app.getHttpServer())
-        .post(`/api/v1/admins/${lifecycleAdminUserId}/activate`)
+        .post('/api/v1/admins')
         .set('Authorization', `Bearer ${superAdminToken}`)
-        .expect(200);
+        .send({ fullName: 'Retired Admin' })
+        .expect(410);
       await request(app.getHttpServer())
-        .post(`/api/v1/admins/${lifecycleAdminUserId}/archive`)
+        .get('/api/v1/admins')
         .set('Authorization', `Bearer ${superAdminToken}`)
-        .expect(200);
+        .expect(410);
       await request(app.getHttpServer())
-        .post(`/api/v1/admins/${lifecycleAdminUserId}/restore`)
+        .get(`/api/v1/admins/${superAdmin.id}`)
         .set('Authorization', `Bearer ${superAdminToken}`)
-        .expect(200);
+        .expect(410);
+      await request(app.getHttpServer())
+        .post(`/api/v1/admins/${superAdmin.id}/deactivate`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .expect(410);
+      await request(app.getHttpServer())
+        .post(`/api/v1/admins/${superAdmin.id}/activate`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .expect(410);
+      await request(app.getHttpServer())
+        .post(`/api/v1/admins/${superAdmin.id}/archive`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .expect(410);
+      await request(app.getHttpServer())
+        .post(`/api/v1/admins/${superAdmin.id}/restore`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .expect(410);
     });
   });
 });

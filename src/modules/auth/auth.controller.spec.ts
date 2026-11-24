@@ -1,6 +1,8 @@
+import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
+import { Role } from '@prisma/client';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { ForbiddenException } from '@nestjs/common';
+import { UpdateSelfProfileDto } from './dto/login.dto';
 
 describe('AuthController Rate Limiting & Auth Unit Tests', () => {
   let controller: AuthController;
@@ -13,6 +15,8 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
       logout: jest.fn(),
       logoutAll: jest.fn(),
       changePassword: jest.fn(),
+      getMe: jest.fn(),
+      updateMe: jest.fn(),
     };
     controller = new AuthController(mockAuthService as unknown as AuthService);
   });
@@ -104,5 +108,42 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
       'refresh_token',
       expect.objectContaining({ httpOnly: true, path: '/api/v1/auth' }),
     );
+  });
+
+  it('getMe and updateMe scope operations strictly to the JWT authenticated user', async () => {
+    const jwtUser = { id: 'jwt-parent-user', role: Role.PARENT, tokenVersion: 0 };
+    mockAuthService.getMe.mockResolvedValue({ authUserId: 'jwt-parent-user', parentId: 'parent-1' });
+    mockAuthService.updateMe.mockResolvedValue({ authUserId: 'jwt-parent-user', fullName: 'Updated' });
+
+    await expect(controller.me(jwtUser)).resolves.toEqual({
+      authUserId: 'jwt-parent-user',
+      parentId: 'parent-1',
+    });
+    expect(mockAuthService.getMe).toHaveBeenCalledWith('jwt-parent-user');
+
+    await expect(controller.updateMe(jwtUser, { fullName: 'Updated' })).resolves.toEqual({
+      authUserId: 'jwt-parent-user',
+      fullName: 'Updated',
+    });
+    expect(mockAuthService.updateMe).toHaveBeenCalledWith('jwt-parent-user', { fullName: 'Updated' });
+  });
+
+  it.each([
+    ['role', { fullName: 'Hacker', role: 'SUPER_ADMIN' }],
+    ['status', { fullName: 'Hacker', status: 'BLOCKED' }],
+    ['tokenVersion', { tokenVersion: 999 }],
+    ['passwordHash', { passwordHash: 'fake-hash' }],
+    ['id', { id: '11111111-1111-4111-8111-111111111111', fullName: 'Victim' }],
+  ])('rejects mass assignment field %s on UpdateSelfProfileDto via ValidationPipe', async (_field, payload) => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      transformOptions: { enableImplicitConversion: false },
+    });
+
+    await expect(
+      pipe.transform(payload, { type: 'body', metatype: UpdateSelfProfileDto }),
+    ).rejects.toThrow(BadRequestException);
   });
 });

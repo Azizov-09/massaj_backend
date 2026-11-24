@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import { IsOptional, IsString, Length, Matches } from 'class-validator';
 
 export class LoginDto {
@@ -47,4 +48,20 @@ export class ChangePasswordDto {
   @Matches(/[A-Z]/, { message: 'Password must contain at least one uppercase letter' })
   @Matches(/\d/, { message: 'Password must contain at least one digit' })
   newPassword!: string;
+}
+
+export class UpdateSelfProfileDto {
+  @ApiPropertyOptional({ description: 'Updated full name' })
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsOptional()
+  @IsString()
+  @Length(2, 160)
+  fullName?: string;
+
+  @ApiPropertyOptional({ description: 'Updated Uzbekistan phone number' })
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsOptional()
+  @IsString()
+  @Length(7, 32)
+  phone?: string;
 }

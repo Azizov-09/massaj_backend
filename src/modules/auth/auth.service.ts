@@ -1,18 +1,29 @@
-import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
-import { User, UserStatus } from '@prisma/client';
+import { Role, User, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import * as crypto from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { AppConfiguration } from '../../config/configuration';
 import { normalizeUzbekPhone } from '../../common/utils/phone.util';
 import { assertPasswordPolicy } from '../../common/utils/security.util';
-import { AuthRepository } from './auth.repository';
+import { AuthRepository, UserWithIdentities } from './auth.repository';
+import { UpdateSelfProfileDto } from './dto/login.dto';
 
 interface RefreshPayload { sub: string; sid: string; tv: number; }
 export interface AuthTokens { accessToken: string; refreshToken: string; }
-export interface PublicUser { id: string; fullName: string; phone: string; role: User['role']; }
+export interface PublicUser {
+  id: string;
+  authUserId: string;
+  fullName: string;
+  phone: string;
+  role: User['role'];
+  status: User['status'];
+  specialistId: string | null;
+  parentId: string | null;
+  specialistLinkCode: 'OWNER_SPECIALIST_LINK_REQUIRED' | null;
+}
 
 @Injectable()
 export class AuthService {
@@ -32,9 +43,70 @@ export class AuthService {
       await this.repository.updateUser(user.id, { failedLoginCount: failures, lockedUntil: failures >= this.maxLoginFailures ? new Date(now.getTime() + this.lockoutMs) : null });
       throw new UnauthorizedException('Invalid phone or password');
     }
-    await this.repository.updateUser(user.id, { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now });
-    const tokens = await this.issueSessionTokens(user, device, ip);
-    return { tokens, user: this.toPublicUser(user) };
+    const updated = await this.repository.updateUser(user.id, { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now });
+    const tokens = await this.issueSessionTokens(updated, device, ip);
+    return { tokens, user: this.toPublicUser(updated) };
+  }
+
+  async getMe(userId: string): Promise<PublicUser> {
+    const user = await this.repository.findUserById(userId);
+    if (!user || user.status !== UserStatus.ACTIVE) {
+      throw new UnauthorizedException('User account is not active');
+    }
+    return this.toPublicUser(user);
+  }
+
+  async updateMe(userId: string, dto: UpdateSelfProfileDto): Promise<PublicUser> {
+    const current = await this.repository.findUserById(userId);
+    if (!current || current.status !== UserStatus.ACTIVE) {
+      throw new UnauthorizedException('User account is not active');
+    }
+
+    let phone: string | undefined;
+    if (dto.phone !== undefined) {
+      try {
+        phone = normalizeUzbekPhone(dto.phone);
+      } catch {
+        throw new BadRequestException({ field: 'phone', message: 'Phone must be a valid Uzbekistan phone number' });
+      }
+    }
+
+    const fullName = dto.fullName !== undefined ? dto.fullName.trim() : undefined;
+    if (fullName === undefined && phone === undefined) {
+      return this.toPublicUser(current);
+    }
+
+    try {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        const user = await tx.user.update({
+          where: { id: userId },
+          data: {
+            ...(fullName !== undefined ? { fullName } : {}),
+            ...(phone !== undefined ? { phone } : {}),
+          },
+          include: {
+            specialist: { select: { id: true, status: true } },
+            parent: { select: { id: true } },
+          },
+        });
+        await tx.activityLog.create({
+          data: {
+            userId,
+            action: 'SELF_PROFILE_UPDATED',
+            entity: 'User',
+            entityId: userId,
+            description: 'Updated own user profile',
+          },
+        });
+        return user;
+      });
+      return this.toPublicUser(updated);
+    } catch (error) {
+      if (this.isUniqueError(error)) {
+        throw new ConflictException('Phone number is already registered');
+      }
+      throw error;
+    }
   }
 
   async refresh(refreshToken: string, device?: string, ip?: string): Promise<AuthTokens> {
@@ -140,5 +212,25 @@ export class AuthService {
     const amount = Number(match[1]); const unit = match[2]; const multiplier = unit === 's' ? 1000 : unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : 86_400_000;
     return amount * multiplier;
   }
-  private toPublicUser(user: User): PublicUser { return { id: user.id, fullName: user.fullName, phone: user.phone, role: user.role }; }
+  private isUniqueError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
+  }
+
+  private toPublicUser(user: UserWithIdentities): PublicUser {
+    const isOwner = user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN;
+    const specialistId = user.specialist?.id ?? null;
+    const parentId = user.role === Role.PARENT ? (user.parent?.id ?? null) : null;
+    const specialistLinkCode = isOwner && !specialistId ? 'OWNER_SPECIALIST_LINK_REQUIRED' : null;
+    return {
+      id: user.id,
+      authUserId: user.id,
+      fullName: user.fullName,
+      phone: user.phone,
+      role: user.role,
+      status: user.status,
+      specialistId,
+      parentId,
+      specialistLinkCode,
+    };
+  }
 }

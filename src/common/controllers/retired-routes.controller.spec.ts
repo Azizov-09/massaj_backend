@@ -23,6 +23,13 @@ describe('RetiredRoutesController', () => {
     'updateSpecialistStatus',
     'archiveSpecialist',
     'restoreSpecialist',
+    'createAdmin',
+    'listAdmins',
+    'getAdmin',
+    'archiveAdmin',
+    'activateAdmin',
+    'deactivateAdmin',
+    'restoreAdmin',
   ];
 
   it('remains protected by global JwtAuthGuard (not marked @Public)', () => {
