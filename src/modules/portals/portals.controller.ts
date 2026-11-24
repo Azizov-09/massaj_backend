@@ -70,38 +70,4 @@ export class PortalsController {
     const state = await this.portals.parentState(user.id);
     return { debt: state.debt };
   }
-
-  // SPECIALIST PORTAL
-  @Roles(Role.SPECIALIST)
-  @Get('specialist/my-children')
-  @ApiOperation({ summary: 'Specialist Portal: Assigned Patients' })
-  @ApiResponse({ status: 200, description: 'List of children assigned to specialist.' })
-  specialistChildren(@CurrentUser() user: RequestUser) {
-    return this.portals.specialistChildren(user.id);
-  }
-
-  @Roles(Role.SPECIALIST)
-  @Get('specialist/my-attendances')
-  @ApiOperation({ summary: 'Specialist Portal: Recorded Attendances' })
-  @ApiResponse({ status: 200, description: 'History of attendance records.' })
-  specialistAttendances(@CurrentUser() user: RequestUser) {
-    return this.portals.specialistAttendances(user.id);
-  }
-
-  @Roles(Role.SPECIALIST)
-  @Get('specialist/my-assessments')
-  @ApiOperation({ summary: 'Specialist Portal: Authored Assessments' })
-  @ApiResponse({ status: 200, description: 'Assessments created by specialist.' })
-  specialistAssessments(@CurrentUser() user: RequestUser) {
-    return this.portals.specialistAssessments(user.id);
-  }
-
-  @Roles(Role.SPECIALIST)
-  @Get('specialist/my-progress')
-  @ApiOperation({ summary: 'Specialist Portal: Recorded Milestones' })
-  @ApiResponse({ status: 200, description: 'Progress entries recorded by specialist.' })
-  specialistProgress(@CurrentUser() user: RequestUser) {
-    return this.portals.specialistProgress(user.id);
-  }
-
 }

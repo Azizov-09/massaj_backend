@@ -10,6 +10,7 @@ import { GlobalExceptionFilter } from '../common/filters/global-exception.filter
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { InfrastructureModule } from '../infrastructure/infrastructure.module';
+import { RetiredRoutesController } from '../common/controllers/retired-routes.controller';
 import { AuthModule } from '../modules/auth/auth.module';
 import { ProfilesModule } from '../modules/profiles/profiles.module';
 import { ChildrenModule } from '../modules/children/children.module';
@@ -52,6 +53,7 @@ import { AppointmentsModule } from '../modules/appointments/appointments.module'
     AdminsModule,
     AppointmentsModule,
   ],
+  controllers: [RetiredRoutesController],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },

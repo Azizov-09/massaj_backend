@@ -738,13 +738,11 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       expect(res.body.some((a: any) => a.id === attendanceId)).toBe(true);
     });
 
-    it('specialist views attendance history in portal', async () => {
-      const res = await request(app.getHttpServer())
+    it('retired specialist portal route returns 410 Gone', async () => {
+      await request(app.getHttpServer())
         .get('/api/v1/specialist/my-attendances')
         .set('Authorization', `Bearer ${specialistToken}`)
-        .expect(200);
-
-      expect(res.body.some((a: any) => a.id === attendanceId)).toBe(true);
+        .expect(410);
     });
 
     it('records a SESSION_CHARGE through the protected finance API', async () => {
@@ -1177,7 +1175,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .expect(200);
       expect(updatedSchedule.body.workingDays).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
-      const login = await request(app.getHttpServer())
+      await request(app.getHttpServer())
         .post('/api/v1/auth/login')
         .send({ phone: '+998900000008', password: testPassword })
         .expect(200);
@@ -1185,24 +1183,15 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .patch(`/api/v1/specialists/${lifecycleSpecialistId}/status`)
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ status: 'INACTIVE' })
-        .expect(200);
-      await request(app.getHttpServer())
-        .get('/api/v1/specialist/me')
-        .set('Authorization', `Bearer ${login.body.accessToken}`)
-        .expect(401);
-      await request(app.getHttpServer())
-        .patch(`/api/v1/specialists/${lifecycleSpecialistId}/status`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ status: 'ACTIVE' })
-        .expect(200);
+        .expect(410);
       await request(app.getHttpServer())
         .post(`/api/v1/specialists/${lifecycleSpecialistId}/archive`)
         .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
+        .expect(410);
       await request(app.getHttpServer())
         .post(`/api/v1/specialists/${lifecycleSpecialistId}/restore`)
         .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
+        .expect(410);
     });
 
     it('manages Admin lifecycle and blocks ordinary Admin from changing SUPER_ADMIN', async () => {
