@@ -428,3 +428,78 @@ All account status/archive transitions are server-authorized and audited. Securi
 | `409` | `ASSIGNMENT_COMPLETED_EXCEEDED` / `ASSIGNMENT_CAPACITY_EXCEEDED` | Session quota exhausted |
 | `410` | `LEGACY_ATTENDANCE_RETIRED` / `LEGACY_CHARGES_RETIRED` / `LEGACY_APPOINTMENT_PATCH_RETIRED` | Use canonical P4/P5 routes |
 | `503` | `SERIALIZATION_RETRY_EXHAUSTED` | `Serializable` TX exhausted max 3 retries (`P2034`/`40P01`); safe to retry with same `idempotencyKey` |
+
+---
+
+## 22. P6 Read APIs, Unified Reporting, Portals & AUD-16..20 Contract
+
+### 22.1 Dashboard & Analytics (`GET /analytics/*`)
+- **Calendar bounds (`CenterSettings.timezone`, default `Asia/Tashkent`)**:
+  - `last7Days`: exact 7 local calendar days ending today (`[today - 6d 00:00, tomorrow 00:00)`).
+  - `thisWeek`: Monday-first ISO week (`[monday 00:00, tomorrow 00:00)`).
+  - `debt`, `attendance`, `children` endpoints now also forward custom `from` and `to` query params.
+- **Financial separation (AUD-20)**:
+  - **Cash receipts** (`todayReceipts`, `monthlyReceipts`, `totalReceipts`, `cashReceipts`): `SUM(Payment.amount)` anchored on `Payment.paidAt`.
+  - **Net performed service fees** (`netPerformedServiceFees`, `todayPerformedServiceFees`, `monthlyPerformedServiceFees`): `SESSION_CHARGE(OUT, reversesId IS NULL) - SESSION_CHARGE(IN, reversesId IS NOT NULL)`.
+  - **Family wallet receivables & credit**: `familyDebt`, `debtorCount` (1 count per indebted `Parent.id`), `familyDepositCredit` (positive wallets).
+  - **Refunds vs Reversals vs Expenses**: cash refunds (`REFUND OUT` with `paymentId`) are reported separately from `chargeReversals`; `EXPENSE` rows are always excluded from parent wallet debt/balance.
+  - Misleading derived keys (`monthlyDebt`, `newDebtInPeriod`, `overdueDays`) are removed from the API contract.
+- **`GET /analytics/dashboard` (`SUPER_ADMIN`/`ADMIN`)**:
+  ```json
+  {
+    "timeZone": "Asia/Tashkent",
+    "localToday": "2026-11-25",
+    "activeChildren": 12,
+    "activeSpecialists": 1,
+    "todayAppointments": 5,
+    "todayPresent": 3,
+    "todayAbsent": 1,
+    "todayPending": 1,
+    "todayAttendanceSummary": { "total": 5, "present": 3, "absent": 1, "pending": 1 },
+    "todayReceipts": 500000,
+    "monthlyReceipts": 1500000,
+    "totalReceipts": 4200000,
+    "todayPerformedServiceFees": 450000,
+    "monthlyPerformedServiceFees": 1200000,
+    "netPerformedServiceFees": 3800000,
+    "grossPerformedServiceFees": 4000000,
+    "totalChargeReversals": 200000,
+    "totalRefunds": 100000,
+    "familyDebt": 450000,
+    "debtorCount": 1,
+    "familyDepositCredit": 733000,
+    "attendanceRate": "75.0",
+    "absenceRate": "25.0",
+    "noShowRate": "0.0"
+  }
+  ```
+
+### 22.2 Financial Report (`GET /reports/financial`)
+- Query parameters: `from`, `to`, `parentId`, `childId`, `type` (`PAYMENT | SESSION_CHARGE | REFUND | ADJUSTMENT | EXPENSE`), `status` (backward-compat alias for `type`), `page` (`>= 1`), `limit` (`1..100`).
+- `items`, `meta.total`, and `summary` all share the exact same SQL `WHERE` predicate (including `type`/`status`; `EXPENSE` never alters `totalIn`/`totalOut`/`net`, while `summary.expensesTotal` reports expenses).
+- `summary`: `{ totalIn, totalOut, net, cashReceiptsByPaidAt, paymentsTotal, refundsTotal, grossSessionChargesTotal, chargeReversalsTotal, netPerformedServiceFees, adjustmentsNet, expensesTotal }`.
+
+### 22.3 Bounded List Endpoints (`page >= 1`, `limit <= 100`)
+- **`GET /debtors?page=1&limit=50`**: now returns `{ items, meta }` instead of an unbounded array (each item represents 1 indebted `Parent.id` ordered by `netUZS ASC, parentId ASC`).
+- **`GET /payments`, `GET /transactions`, `GET /appointments`, `GET /activity-logs`, `GET /notifications`**: all return `{ items, meta: { page, limit, total, totalPages } }` with deterministic `id` tie-breakers and `limit <= 100` (`400` if `limit > 100`).
+
+### 22.4 Parent Portal (`/parent/*`) — Strictly Scoped & Co-Guardian Safe
+- Every list route enforces `page` + `limit <= 100`, returns `{ items, meta }`, and scopes data strictly by the authenticated user's `Parent.id`:
+  - `GET /parent/my-children` -> flat `Child` DTO (`id === childId`, never `ChildParent.id`).
+  - `GET /parent/my-payments`, `GET /parent/my-transactions`, `GET /parent/my-balance` (`{ parentId, balance, debt, net }`), `GET /parent/my-debt` (`{ parentId, debt, balance, net }`) -> **parent-owned wallet/payments only** (zero co-guardian wallet leak).
+  - `GET /children/:childId/balance` (for `Role.PARENT`) -> returns `[ { parentId, net, balance, debt } ]` for the caller's own wallet only (`403` if child is not linked).
+  - `GET /parent/my-attendances`, `GET /parent/my-assessments`, `GET /parent/my-progress` -> scoped to linked children (`child: { parents: { some: { parentId } } }`).
+
+### 22.5 Clinical DTO Updates (AUD-16 & AUD-17)
+- **Assessments (`AUD-16`)**:
+  - `POST /assessments` & `PATCH /assessments/:id` accept both legacy text notes (`movement`..`sessionResponse`) and nullable `1..5` integers (`movementScore`, `coordinationScore`, `flexibilityScore`, `activityToleranceScore`, `sessionResponseScore`).
+  - Read responses always preserve `null` when scores were never recorded (never synthetic `3` or `NaN`), alongside structured `scores: { ... }` and `legacyText: { ... }` objects.
+- **Progress (`AUD-17`)**:
+  - Read DTO returns `recordedBy: string | null` (human-readable author `fullName`), plus `authorUserId: string | null` and `author: { id, fullName, role } | null`.
+
+### 22.6 Notifications (AUD-18) & Activity Logs (AUD-19)
+- **`GET /notifications?page=1&limit=20`**: returns `{ items, meta, unreadCount }` (real DB `unreadCount`).
+- **`PATCH /notifications/:id/unread`**: owner-checked toggle resetting `readAt = null` (`isRead: false`).
+- **Notification DTO**: `type` is normalized to lowercase (`'appointment' | 'payment' | 'debt' | 'session' | 'assessment' | 'progress' | 'system' | 'security'`, mapping legacy `ANNOUNCEMENT` to `'system'`), `isRead: readAt !== null`, `relatedEntity: { type, id } | null` (plus `relatedEntityId` / `relatedEntityType`), `userId`, `recipientUserId`, `createdAt` (ISO). Planned appointments never emit `"bajarilgan"`/`"completed"` labels.
+- **`GET /activity-logs?page=1&limit=20&entity?&action?`**: returns `{ items, meta }` with real `actorId`, `actorName`, `actorRole`, `action`, `entity`, `entityId`, `description`, `timestamp` (`null` on system logs when `userId IS NULL`; never `'Sistema'` or `'ADMIN'` fallback).
+
