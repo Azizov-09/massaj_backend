@@ -26,6 +26,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
   let parent2ProfileId: string;
   let childId: string;
   let serviceId: string;
+  let assignmentId: string;
   let appointmentId: string;
   let paymentId: string;
   let lifecycleParentId: string;
@@ -70,16 +71,66 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       '+998900000010',
       '+998900000011',
     ];
+    const existingUsers = await prisma.user.findMany({
+      where: { phone: { in: testPhones } },
+      select: { id: true },
+    });
+    const existingUserIds = existingUsers.map((u) => u.id);
+    if (existingUserIds.length > 0) {
+      await prisma.activityLog.deleteMany({
+        where: { userId: { in: existingUserIds } },
+      });
+      await prisma.idempotencyOperation.deleteMany({
+        where: { scope: { in: existingUserIds.map((id) => `user:${id}`) } },
+      });
+    }
     await prisma.notificationDelivery.deleteMany({
       where: { notification: { user: { phone: { in: testPhones } } } },
     });
     await prisma.notification.deleteMany({
       where: { user: { phone: { in: testPhones } } },
     });
+    await prisma.attendance.deleteMany({
+      where: {
+        OR: [
+          { child: { firstName: 'E2E-Child' } },
+          { specialist: { user: { phone: { in: testPhones } } } },
+        ],
+      },
+    });
+    await prisma.appointmentBillingState.deleteMany({
+      where: {
+        appointment: {
+          OR: [
+            { child: { firstName: 'E2E-Child' } },
+            { parent: { user: { phone: { in: testPhones } } } },
+          ],
+        },
+      },
+    });
     await prisma.transaction.deleteMany({
       where: { parent: { user: { phone: { in: testPhones } } } },
     });
     await prisma.payment.deleteMany({
+      where: { parent: { user: { phone: { in: testPhones } } } },
+    });
+    await prisma.appointment.deleteMany({
+      where: {
+        OR: [
+          { child: { firstName: 'E2E-Child' } },
+          { parent: { user: { phone: { in: testPhones } } } },
+        ],
+      },
+    });
+    await prisma.serviceAssignment.deleteMany({
+      where: {
+        OR: [
+          { child: { firstName: 'E2E-Child' } },
+          { parent: { user: { phone: { in: testPhones } } } },
+        ],
+      },
+    });
+    await prisma.parentWallet.deleteMany({
       where: { parent: { user: { phone: { in: testPhones } } } },
     });
     await prisma.childParent.deleteMany({
@@ -89,7 +140,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       where: { firstName: 'E2E-Child' },
     });
     await prisma.service.deleteMany({
-      where: { name: 'E2E Pediatric Massage' },
+      where: { name: { in: ['E2E Pediatric Massage', 'E2E Pediatric Massage Updated'] } },
     });
     await prisma.userSession.deleteMany({
       where: { user: { phone: { in: testPhones } } },
@@ -122,6 +173,12 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         role: Role.SUPER_ADMIN,
         status: UserStatus.ACTIVE,
         admin: { create: {} },
+        specialist: {
+          create: {
+            specialization: 'Center Owner Rehab',
+            experienceYears: 10,
+          },
+        },
         preferences: { create: {} },
       },
     });
@@ -135,6 +192,12 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         role: Role.ADMIN,
         status: UserStatus.ACTIVE,
         admin: { create: {} },
+        specialist: {
+          create: {
+            specialization: 'Admin Owner Clinical',
+            experienceYears: 5,
+          },
+        },
         preferences: { create: {} },
       },
     });
@@ -264,11 +327,10 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
 
       const paymentKey = 'seeded-e2e-partial-payment';
       const payment = await request(app.getHttpServer())
-        .post('/api/v1/payments')
+        .post('/api/v1/payments/top-up')
         .set('Authorization', `Bearer ${accessToken}`)
         .send({
           parentId: SEED_IDS.parents[0],
-          childId: SEED_IDS.children[0],
           amount: 100_000,
           method: PaymentMethod.CASH,
           note: 'Seeded flow partial debt payment',
@@ -276,13 +338,14 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         })
         .expect(201);
 
+      const createdPaymentId = payment.body.payment.id as string;
       const [balance, transactions, debtors] = await Promise.all([
         request(app.getHttpServer()).get(`/api/v1/children/${SEED_IDS.children[0]}/balance`).set('Authorization', `Bearer ${accessToken}`).expect(200),
         request(app.getHttpServer()).get('/api/v1/transactions').query({ childId: SEED_IDS.children[0] }).set('Authorization', `Bearer ${accessToken}`).expect(200),
         request(app.getHttpServer()).get('/api/v1/debtors').set('Authorization', `Bearer ${accessToken}`).expect(200),
       ]);
       expect(balance.body[0].debt).toBe(300_000);
-      expect(transactions.body.items.some((row: { paymentId?: string }) => row.paymentId === payment.body.id)).toBe(true);
+      expect(transactions.body.items.some((row: { paymentId?: string }) => row.paymentId === createdPaymentId)).toBe(true);
       expect(debtors.body.some((row: { parentId: string; debt: number }) => row.parentId === SEED_IDS.parents[0] && row.debt === 300_000)).toBe(true);
 
       const parentLogin = await request(app.getHttpServer())
@@ -293,7 +356,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .get('/api/v1/notifications')
         .set('Authorization', `Bearer ${parentLogin.body.accessToken}`)
         .expect(200);
-      expect(notifications.body.items.some((row: { relatedEntityId?: string }) => row.relatedEntityId === payment.body.id)).toBe(true);
+      expect(notifications.body.items.some((row: { relatedEntityId?: string }) => row.relatedEntityId === createdPaymentId)).toBe(true);
 
       const refreshed = await request(app.getHttpServer())
         .post('/api/v1/auth/refresh')
@@ -553,13 +616,12 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .expect(403);
     });
 
-    it('Parent cannot perform a financial mutation even for their own child (403)', async () => {
+    it('Parent cannot perform a financial mutation even for their own account (403)', async () => {
       await request(app.getHttpServer())
-        .post('/api/v1/payments')
+        .post('/api/v1/payments/top-up')
         .set('Authorization', `Bearer ${parentToken}`)
         .send({
           parentId: parentProfileId,
-          childId,
           amount: 10_000,
           method: PaymentMethod.CASH,
           idempotencyKey: `forbidden-parent-payment-${Date.now()}`,
@@ -571,19 +633,32 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
   describe('Clinical Attendance Lifecycle', () => {
     let attendanceId: string;
 
-    it('creates an appointment that is visible in the schedule', async () => {
+    it('creates a service assignment and extra reservation that are visible in the schedule', async () => {
+      const asgRes = await request(app.getHttpServer())
+        .post('/api/v1/service-assignments')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          childId,
+          serviceId,
+          totalSessions: 2,
+          startDate: '2026-12-01',
+          workingDays: [1, 3, 5],
+          startTime: null,
+          idempotencyKey: `e2e-asg-${childId}`,
+        })
+        .expect(201);
+      assignmentId = asgRes.body.id;
+
       const res = await request(app.getHttpServer())
         .post('/api/v1/appointments')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
           childId,
-          parentId: parentProfileId,
-          specialistId: specialistProfileId,
-          serviceId,
-          startAt: new Date(Date.now() - 60_000).toISOString(),
-          courseKey: `e2e-course-${childId}`,
-          sequenceNumber: 1,
-          notes: 'E2E completed session',
+          assignmentId,
+          date: '2026-12-09',
+          startTime: '10:00',
+          notes: 'E2E booked session',
+          idempotencyKey: `e2e-appt-${childId}`,
         })
         .expect(201);
       appointmentId = res.body.id;
@@ -594,9 +669,8 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         fullName: 'E2E-Child Temirov',
       });
       expect(res.body.specialist).toMatchObject({
-        id: specialistProfileId,
-        fullName: 'Specialist E2E',
-        user: { fullName: 'Specialist E2E' },
+        fullName: 'Admin E2E',
+        user: { fullName: 'Admin E2E' },
       });
       expect(res.body.service).toMatchObject({
         id: serviceId,
@@ -617,9 +691,8 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         id: appointmentId,
         child: { id: childId, fullName: 'E2E-Child Temirov' },
         specialist: {
-          id: specialistProfileId,
-          fullName: 'Specialist E2E',
-          user: { fullName: 'Specialist E2E' },
+          fullName: 'Admin E2E',
+          user: { fullName: 'Admin E2E' },
         },
         service: { id: serviceId, name: 'E2E Pediatric Massage', durationMinutes: 45 },
         status: 'SCHEDULED',
@@ -640,35 +713,32 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       });
     });
 
-    it('records attendance against the appointment', async () => {
+    it('atomically commits attendance, session count, charge, and family wallet via POST /appointments/:id/attendance', async () => {
       const res = await request(app.getHttpServer())
-        .post('/api/v1/attendance')
+        .post(`/api/v1/appointments/${appointmentId}/attendance`)
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
-          appointmentId,
-          childId,
-          specialistId: specialistProfileId,
           status: 'PRESENT',
           note: 'Child arrived on time and completed full physical therapy routine.',
+          expectedVersion: 0,
+          idempotencyKey: `e2e-att-${appointmentId}`,
         })
-        .expect(201);
+        .expect(200);
 
-      expect(res.body.id).toBeDefined();
-      expect(res.body.status).toBe('PRESENT');
-      expect(res.body.child).toMatchObject({ id: childId, fullName: 'E2E-Child Temirov' });
-      expect(res.body.specialist).toMatchObject({
-        id: specialistProfileId,
-        fullName: 'Specialist E2E',
-        user: { fullName: 'Specialist E2E' },
-      });
-      expect(res.body.appointment).toMatchObject({
-        id: appointmentId,
-        status: 'COMPLETED',
-        service: { id: serviceId, name: 'E2E Pediatric Massage', durationMinutes: 45 },
-      });
-      attendanceId = res.body.id;
+      expect(res.body.attendance.id).toBeDefined();
+      expect(res.body.attendance.status).toBe('PRESENT');
+      expect(res.body.appointment.status).toBe('COMPLETED');
+      expect(res.body.assignment.completedSessions).toBe(1);
+      expect(res.body.parentAccount.debt).toBe(150_000);
+      attendanceId = res.body.attendance.id;
       const appointment = await prisma.appointment.findUniqueOrThrow({ where: { id: appointmentId } });
       expect(appointment.status).toBe('COMPLETED');
+
+      const debtRes = await request(app.getHttpServer())
+        .get('/api/v1/parent/my-debt')
+        .set('Authorization', `Bearer ${parentToken}`)
+        .expect(200);
+      expect(debtRes.body.debt).toBe(150_000);
     });
 
     it('lists hydrated attendance rows through the paginated global endpoint', async () => {
@@ -684,9 +754,8 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         id: attendanceId,
         child: { id: childId, fullName: 'E2E-Child Temirov' },
         specialist: {
-          id: specialistProfileId,
-          fullName: 'Specialist E2E',
-          user: { fullName: 'Specialist E2E' },
+          fullName: 'Admin E2E',
+          user: { fullName: 'Admin E2E' },
         },
         appointment: {
           id: appointmentId,
@@ -707,24 +776,26 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       expect(res.body.items.every((row: { child: { id: string } }) => row.child.id === childId)).toBe(true);
     });
 
-    it('allows the assigned specialist to access the child after attendance assignment', async () => {
-      await request(app.getHttpServer())
-        .get(`/api/v1/children/${childId}`)
-        .set('Authorization', `Bearer ${specialistToken}`)
-        .expect(200);
-    });
-
-    it('updates attendance note and status', async () => {
+    it('updates attendance note idempotently via POST /appointments/:id/attendance and blocks manual status CANCELLED', async () => {
       const res = await request(app.getHttpServer())
-        .patch(`/api/v1/attendance/${attendanceId}`)
-        .set('Authorization', `Bearer ${specialistToken}`)
+        .post(`/api/v1/appointments/${appointmentId}/attendance`)
+        .set('Authorization', `Bearer ${adminToken}`)
         .send({
           status: 'PRESENT',
           note: 'Updated: Excellent engagement during physical therapy.',
+          expectedVersion: 1,
+          idempotencyKey: `e2e-att-note-${appointmentId}`,
         })
         .expect(200);
 
-      expect(res.body.note).toContain('Excellent engagement');
+      expect(res.body.attendance.note).toContain('Excellent engagement');
+      expect(res.body.parentAccount.debt).toBe(150_000);
+
+      await request(app.getHttpServer())
+        .patch(`/api/v1/appointments/${appointmentId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'CANCELLED' })
+        .expect(409);
     });
 
     it('parent views attendance history in portal', async () => {
@@ -736,37 +807,30 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       expect(res.body.some((a: any) => a.id === attendanceId)).toBe(true);
     });
 
-    it('retired specialist portal route returns 410 Gone', async () => {
+    it('returns 410 Gone for retired legacy routes (attendance, charges, specialist portal)', async () => {
       await request(app.getHttpServer())
         .get('/api/v1/specialist/my-attendances')
         .set('Authorization', `Bearer ${specialistToken}`)
         .expect(410);
-    });
-
-    it('records a SESSION_CHARGE through the protected finance API', async () => {
-      const res = await request(app.getHttpServer())
+      await request(app.getHttpServer())
+        .post('/api/v1/attendance')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ appointmentId, status: 'PRESENT' })
+        .expect(410);
+      await request(app.getHttpServer())
+        .patch(`/api/v1/attendance/${attendanceId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ note: 'Retired' })
+        .expect(410);
+      await request(app.getHttpServer())
         .post('/api/v1/charges')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
           parentId: parentProfileId,
-          childId,
-          appointmentId,
           amount: 150_000,
-          description: 'Charge for completed physical rehabilitation therapy',
-          idempotencyKey: `charge-e2e-${Date.now()}`,
+          idempotencyKey: `retired-charge-${Date.now()}`,
         })
-        .expect(201);
-
-      expect(res.body.transaction.id).toBeDefined();
-      expect(res.body.transaction.amount).toBe(150_000);
-
-      // Verify Parent 1 now has debt = 150_000
-      const debtRes = await request(app.getHttpServer())
-        .get('/api/v1/parent/my-debt')
-        .set('Authorization', `Bearer ${parentToken}`)
-        .expect(200);
-
-      expect(debtRes.body.debt).toBe(150_000);
+        .expect(410);
     });
   });
 
@@ -806,18 +870,18 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       const historicalAppointment = await prisma.appointment.findUniqueOrThrow({ where: { id: appointmentId } });
       expect(historicalAppointment.serviceId).toBe(serviceId);
       await request(app.getHttpServer())
-        .post('/api/v1/appointments')
+        .post('/api/v1/service-assignments')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
           childId,
-          parentId: parentProfileId,
-          specialistId: specialistProfileId,
           serviceId,
-          startAt: '2031-01-06T09:00:00.000Z',
-          courseKey: `archived-service-${childId}`,
-          sequenceNumber: 2,
+          totalSessions: 2,
+          startDate: '2031-01-06',
+          workingDays: [1, 3],
+          startTime: null,
+          idempotencyKey: `archived-service-${childId}`,
         })
-        .expect(400);
+        .expect(409);
     });
 
     it('restores a service to the active catalog', async () => {
@@ -922,12 +986,12 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
     });
   });
 
-  describe('Transactional Finance (Debt-First Allocation & Refunds)', () => {
-    it('rejects an unrelated parent-child payment without partial writes', async () => {
-      const key = `invalid-relation-e2e-${Date.now()}`;
+  describe('Transactional Finance (Family Wallet Top-Up & Refunds)', () => {
+    it('rejects unknown parent or childId top-up without partial writes', async () => {
+      const key = `invalid-topup-e2e-${Date.now()}`;
       const notificationsBefore = await prisma.notification.count({ where: { type: 'PAYMENT' } });
       await request(app.getHttpServer())
-        .post('/api/v1/payments')
+        .post('/api/v1/payments/top-up')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
           parentId: parent2ProfileId,
@@ -943,12 +1007,11 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       expect(await prisma.notification.count({ where: { type: 'PAYMENT' } })).toBe(notificationsBefore);
     });
 
-    it('records manual payment: pays off 150k debt and leaves 50k balance', async () => {
-      // Payment of 200_000 against 150_000 debt -> remaining balance = 50_000, debt = 0
+    it('records manual wallet top-up: pays off 150k debt and leaves 50k balance', async () => {
+      // Top-up of 200_000 against 150_000 debt -> remaining balance = 50_000, debt = 0
       const idempotencyKey = `pay-e2e-${Date.now()}`;
       const payload = {
         parentId: parentProfileId,
-        childId,
         amount: 200_000,
         method: PaymentMethod.CASH,
         note: 'Payment in center desk',
@@ -956,40 +1019,47 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       };
       const [first, duplicate] = await Promise.all([
         request(app.getHttpServer())
-          .post('/api/v1/payments')
+          .post('/api/v1/payments/top-up')
           .set('Authorization', `Bearer ${adminToken}`)
           .send(payload)
           .expect(201),
         request(app.getHttpServer())
-          .post('/api/v1/payments')
+          .post('/api/v1/payments/top-up')
           .set('Authorization', `Bearer ${adminToken}`)
           .send(payload)
           .expect(201),
       ]);
 
-      expect(first.body.id).toBeDefined();
-      expect(duplicate.body.id).toBe(first.body.id);
-      paymentId = first.body.id;
+      expect(first.body.payment.id).toBeDefined();
+      expect(duplicate.body.payment.id).toBe(first.body.payment.id);
+      expect(first.body.parentAccount.balance).toBe(50_000);
+      expect(first.body.parentAccount.debt).toBe(0);
+      paymentId = first.body.payment.id;
       expect(await prisma.payment.count({ where: { idempotencyKey } })).toBe(1);
       expect(await prisma.transaction.count({ where: { idempotencyKey: `payment:${idempotencyKey}` } })).toBe(1);
       expect(await prisma.notification.count({
         where: { relatedEntity: 'Payment', relatedEntityId: paymentId },
       })).toBe(1);
 
-      // Verify Parent 1 balance and debt
-      const balRes = await request(app.getHttpServer())
-        .get('/api/v1/parent/my-balance')
-        .set('Authorization', `Bearer ${parentToken}`)
-        .expect(200);
+      // Verify Parent 1 balance, debt, and transactions
+      const [balRes, debtRes, myTxRes] = await Promise.all([
+        request(app.getHttpServer())
+          .get('/api/v1/parent/my-balance')
+          .set('Authorization', `Bearer ${parentToken}`)
+          .expect(200),
+        request(app.getHttpServer())
+          .get('/api/v1/parent/my-debt')
+          .set('Authorization', `Bearer ${parentToken}`)
+          .expect(200),
+        request(app.getHttpServer())
+          .get('/api/v1/parent/my-transactions')
+          .set('Authorization', `Bearer ${parentToken}`)
+          .expect(200),
+      ]);
 
       expect(balRes.body.balance).toBe(50_000);
-
-      const debtRes = await request(app.getHttpServer())
-        .get('/api/v1/parent/my-debt')
-        .set('Authorization', `Bearer ${parentToken}`)
-        .expect(200);
-
       expect(debtRes.body.debt).toBe(0);
+      expect(myTxRes.body.items.some((row: { paymentId?: string }) => row.paymentId === paymentId)).toBe(true);
     });
 
     it('refunds partial payment creating compensating REFUND transaction', async () => {
@@ -1005,6 +1075,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
 
       expect(res.body.type).toBe('REFUND');
       expect(res.body.amount).toBe(30_000);
+      expect(res.body.parentAccount.balance).toBe(20_000);
 
       // Remaining balance = 50_000 - 30_000 = 20_000
       const balRes = await request(app.getHttpServer())
@@ -1051,7 +1122,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
           password: testPassword,
         })
         .expect(400);
-      expect(rejectedEmail.body.message).toContain('property email should not exist');
+      expect(JSON.stringify(rejectedEmail.body)).toContain('property email should not exist');
 
       const created = await request(app.getHttpServer())
         .post('/api/v1/parents')

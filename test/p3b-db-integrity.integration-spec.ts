@@ -131,13 +131,13 @@ describe('P3b PostgreSQL Constraints, Partial Uniques & BigInt Integration Tests
   afterAll(async () => {
     if (!prisma) return;
     await prisma.$transaction([
+      prisma.appointmentBillingState.deleteMany({
+        where: { appointment: { parentId: ids.parent } },
+      }),
       prisma.transaction.deleteMany({ where: { parentId: ids.parent } }),
       prisma.payment.deleteMany({ where: { parentId: ids.parent } }),
       prisma.attendance.deleteMany({ where: { childId: { in: [ids.child1, ids.child2] } } }),
       prisma.assessment.deleteMany({ where: { childId: { in: [ids.child1, ids.child2] } } }),
-      prisma.appointmentBillingState.deleteMany({
-        where: { appointment: { parentId: ids.parent } },
-      }),
       prisma.appointment.deleteMany({ where: { parentId: ids.parent } }),
       prisma.serviceAssignment.deleteMany({ where: { parentId: ids.parent } }),
       prisma.parentWallet.deleteMany({ where: { parentId: ids.parent } }),
@@ -273,7 +273,7 @@ describe('P3b PostgreSQL Constraints, Partial Uniques & BigInt Integration Tests
   });
 
   describe('D2. Rejected operations & Prisma error mapping', () => {
-    it('rejects duplicate non-reversal SESSION_CHARGE for one appointment and captures P2002 meta', async () => {
+    it('enforces AppointmentBillingState uniqueness & CHECK while allowing Charge1 -> Reversal1 -> Charge2 history in Transaction', async () => {
       const appt = await prisma.appointment.create({
         data: {
           childId: ids.child1,
@@ -285,7 +285,7 @@ describe('P3b PostgreSQL Constraints, Partial Uniques & BigInt Integration Tests
           status: AppointmentStatus.COMPLETED,
         },
       });
-      await prisma.transaction.create({
+      const charge1 = await prisma.transaction.create({
         data: {
           parentId: ids.parent,
           childId: ids.child1,
@@ -296,27 +296,115 @@ describe('P3b PostgreSQL Constraints, Partial Uniques & BigInt Integration Tests
           description: 'First charge',
         },
       });
+      const billingState = await prisma.appointmentBillingState.create({
+        data: {
+          appointmentId: appt.id,
+          status: 'CHARGED',
+          activeChargeTransactionId: charge1.id,
+          lastTransactionId: charge1.id,
+          chargedAmount: 150_000,
+        },
+      });
 
-      let caught: CapturedPrismaError | null = null;
+      // Second billing state row for same appointment must fail with P2002
+      let caughtDuplicateAppt: CapturedPrismaError | null = null;
       try {
-        await prisma.transaction.create({
+        await prisma.appointmentBillingState.create({
           data: {
-            parentId: ids.parent,
-            childId: ids.child1,
             appointmentId: appt.id,
-            type: TransactionType.SESSION_CHARGE,
-            direction: TransactionDirection.OUT,
-            amount: 150_000,
-            description: 'Duplicate charge',
+            status: 'UNBILLED',
           },
         });
       } catch (err) {
-        caught = asPrismaError(err);
+        caughtDuplicateAppt = asPrismaError(err);
       }
-      expect(caught?.code).toBe('P2002');
+      expect(caughtDuplicateAppt?.code).toBe('P2002');
       process.stdout.write(
-        `[P2002_META Transaction_appointment_charge_once_key] ${JSON.stringify(caught?.meta ?? null)}\n`,
+        `[P2002_META AppointmentBillingState_appointmentId_key] ${JSON.stringify(caughtDuplicateAppt?.meta ?? null)}\n`,
       );
+
+      // Reusing same activeChargeTransactionId on another appointment must fail with P2002
+      const appt2 = await prisma.appointment.create({
+        data: {
+          childId: ids.child1,
+          parentId: ids.parent,
+          specialistId: ids.specialist,
+          serviceId: ids.service,
+          startAt: new Date('2026-12-01T12:00:00Z'),
+          endAt: new Date('2026-12-01T12:45:00Z'),
+          status: AppointmentStatus.COMPLETED,
+        },
+      });
+      let caughtDuplicateChargeRef: CapturedPrismaError | null = null;
+      try {
+        await prisma.appointmentBillingState.create({
+          data: {
+            appointmentId: appt2.id,
+            status: 'CHARGED',
+            activeChargeTransactionId: charge1.id,
+            lastTransactionId: charge1.id,
+            chargedAmount: 150_000,
+          },
+        });
+      } catch (err) {
+        caughtDuplicateChargeRef = asPrismaError(err);
+      }
+      expect(caughtDuplicateChargeRef?.code).toBe('P2002');
+
+      // CHECK constraint: CHARGED without activeChargeTransactionId must fail at DB layer
+      await expect(
+        prisma.appointmentBillingState.create({
+          data: {
+            appointmentId: appt2.id,
+            status: 'CHARGED',
+            activeChargeTransactionId: null,
+          },
+        }),
+      ).rejects.toThrow(/AppointmentBillingState_state_consistency_check/);
+
+      // P5 cutover: Charge1 -> Reversal1 -> Charge2 history in Transaction succeeds while BillingState tracks active charge
+      const reversal1 = await prisma.transaction.create({
+        data: {
+          parentId: ids.parent,
+          childId: ids.child1,
+          appointmentId: appt.id,
+          type: TransactionType.SESSION_CHARGE,
+          direction: TransactionDirection.IN,
+          amount: 150_000,
+          reversesId: charge1.id,
+          description: 'Reversal 1',
+        },
+      });
+      await prisma.appointmentBillingState.update({
+        where: { id: billingState.id },
+        data: {
+          status: 'REVERSED',
+          activeChargeTransactionId: null,
+          lastTransactionId: reversal1.id,
+          chargedAmount: null,
+        },
+      });
+      const charge2 = await prisma.transaction.create({
+        data: {
+          parentId: ids.parent,
+          childId: ids.child1,
+          appointmentId: appt.id,
+          type: TransactionType.SESSION_CHARGE,
+          direction: TransactionDirection.OUT,
+          amount: 150_000,
+          description: 'Re-charge after ABSENT->PRESENT',
+        },
+      });
+      const finalState = await prisma.appointmentBillingState.update({
+        where: { id: billingState.id },
+        data: {
+          status: 'CHARGED',
+          activeChargeTransactionId: charge2.id,
+          lastTransactionId: charge2.id,
+          chargedAmount: 150_000,
+        },
+      });
+      expect(finalState.activeChargeTransactionId).toBe(charge2.id);
     });
 
     it('rejects second reversal referencing the same original transaction', async () => {
