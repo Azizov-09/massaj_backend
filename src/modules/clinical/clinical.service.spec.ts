@@ -166,7 +166,70 @@ describe('ClinicalService', () => {
     expect(prisma.progressEntry.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ createdById: admin.id, specialistId: 'specialist-1' }),
     }));
-    expect(result.recordedBy).toEqual(expect.objectContaining({ id: admin.id, role: Role.ADMIN }));
+    expect(result.recordedBy).toBe('Admin User');
+    expect(result.authorUserId).toBe(admin.id);
+    expect(result.author).toEqual({ id: admin.id, fullName: 'Admin User', role: Role.ADMIN });
+  });
+
+  it('returns null (never synthetic 3 or NaN) for missing assessment scores alongside legacyText', async () => {
+    prisma.assessment.findUnique.mockResolvedValue({
+      id: 'assessment-legacy',
+      childId: 'child-1',
+      specialistId: 'specialist-1',
+      movement: 'Yaxshi',
+      coordination: null,
+      flexibility: null,
+      activityTolerance: null,
+      sessionResponse: null,
+      movementScore: null,
+      coordinationScore: null,
+      flexibilityScore: null,
+      activityToleranceScore: null,
+      sessionResponseScore: null,
+      professionalObservation: 'Text only legacy assessment',
+      assessedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...relations,
+    });
+
+    const result = await service.assessmentById('assessment-legacy', admin);
+    expect(result.movementScore).toBeNull();
+    expect(result.scores).toEqual({
+      movement: null,
+      coordination: null,
+      flexibility: null,
+      activityTolerance: null,
+      sessionResponse: null,
+    });
+    expect(result.legacyText).toEqual({
+      movement: 'Yaxshi',
+      coordination: null,
+      flexibility: null,
+      activityTolerance: null,
+      sessionResponse: null,
+    });
+  });
+
+  it('returns recordedBy=null and author=null when ProgressEntry has no createdBy user', async () => {
+    prisma.progressEntry.findUnique.mockResolvedValue({
+      id: 'progress-anon',
+      childId: 'child-1',
+      specialistId: 'specialist-1',
+      createdById: null,
+      createdBy: null,
+      title: 'Note',
+      description: 'Details',
+      occurredAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...relations,
+    });
+
+    const result = await service.progressById('progress-anon', admin);
+    expect(result.recordedBy).toBeNull();
+    expect(result.authorUserId).toBeNull();
+    expect(result.author).toBeNull();
   });
 
   it('fails safely instead of inventing identities for a corrupted assessment relation', async () => {
@@ -240,5 +303,28 @@ describe('CreateAssessmentDto', () => {
     });
     const errors = await validate(dto);
     expect(errors.some((error) => error.property === 'movement')).toBe(true);
+  });
+
+  it('accepts nullable 1..5 score fields and rejects out-of-range integers', async () => {
+    const validDto = Object.assign(new CreateAssessmentDto(), {
+      childId: '1d9a81f7-7c31-4e55-9872-05511675d59c',
+      professionalObservation: 'Scored assessment',
+      movementScore: 5,
+      coordinationScore: null,
+      flexibilityScore: 1,
+    });
+    await expect(validate(validDto)).resolves.toHaveLength(0);
+
+    const invalidDto = Object.assign(new CreateAssessmentDto(), {
+      childId: '1d9a81f7-7c31-4e55-9872-05511675d59c',
+      professionalObservation: 'Invalid score',
+      movementScore: 6,
+      coordinationScore: 0,
+      flexibilityScore: 2.5,
+    });
+    const errors = await validate(invalidDto);
+    expect(errors.map((e) => e.property)).toEqual(
+      expect.arrayContaining(['movementScore', 'coordinationScore', 'flexibilityScore']),
+    );
   });
 });

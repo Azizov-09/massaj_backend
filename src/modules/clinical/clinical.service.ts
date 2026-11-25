@@ -2,7 +2,6 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
-  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { AppointmentStatus, AttendanceStatus, Prisma, Role, SpecialistStatus } from '@prisma/client';
@@ -10,6 +9,14 @@ import { AccessService } from '../../common/services/access.service';
 import { RequestUser } from '../../common/types/request-user.type';
 import { PrismaService } from '../../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  ASSESSMENT_INCLUDE,
+  ATTENDANCE_INCLUDE,
+  PROGRESS_INCLUDE,
+  presentAssessmentDto,
+  presentAttendanceDto,
+  presentProgressDto,
+} from './presenters/clinical.presenter';
 import {
   AttendanceListQueryDto,
   ClinicalListQueryDto,
@@ -20,42 +27,6 @@ import {
   UpdateAttendanceDto,
   UpdateProgressDto,
 } from './dto/clinical.dto';
-
-type ClinicalRelations = {
-  child: { id: string; firstName: string; lastName: string };
-  specialist: { id: string; user: { fullName: string } };
-};
-
-type ProgressRelations = ClinicalRelations & {
-  createdBy: { id: string; fullName: string; role: Role } | null;
-};
-
-const assessmentRelations = {
-  child: { select: { id: true, firstName: true, lastName: true } },
-  specialist: { select: { id: true, user: { select: { fullName: true } } } },
-} satisfies Prisma.AssessmentInclude;
-
-const progressRelations = {
-  child: { select: { id: true, firstName: true, lastName: true } },
-  specialist: { select: { id: true, user: { select: { fullName: true } } } },
-  createdBy: { select: { id: true, fullName: true, role: true } },
-} satisfies Prisma.ProgressEntryInclude;
-
-const attendanceRelations = {
-  child: { select: { id: true, firstName: true, lastName: true } },
-  specialist: { select: { id: true, user: { select: { fullName: true } } } },
-  appointment: {
-    select: {
-      id: true,
-      startAt: true,
-      endAt: true,
-      status: true,
-      service: { select: { id: true, name: true, durationMinutes: true } },
-    },
-  },
-} satisfies Prisma.AttendanceInclude;
-
-type AttendanceWithRelations = Prisma.AttendanceGetPayload<{ include: typeof attendanceRelations }>;
 
 @Injectable()
 export class ClinicalService {
@@ -124,10 +95,10 @@ export class ClinicalService {
       }
       return tx.attendance.findUniqueOrThrow({
         where: { id: attendance.id },
-        include: attendanceRelations,
+        include: ATTENDANCE_INCLUDE,
       });
     });
-    return this.presentAttendance(result);
+    return presentAttendanceDto(result);
   }
 
   async updateAttendance(id: string, dto: UpdateAttendanceDto, user: RequestUser) {
@@ -148,20 +119,20 @@ export class ClinicalService {
       }
       return tx.attendance.findUniqueOrThrow({
         where: { id: updated.id },
-        include: attendanceRelations,
+        include: ATTENDANCE_INCLUDE,
       });
     });
-    return this.presentAttendance(result);
+    return presentAttendanceDto(result);
   }
 
   async attendances(childId: string, user: RequestUser) {
     await this.access.assertChildAccess(user, childId);
     const rows = await this.prisma.attendance.findMany({
       where: { childId },
-      include: attendanceRelations,
-      orderBy: { date: 'desc' },
+      include: ATTENDANCE_INCLUDE,
+      orderBy: [{ date: 'desc' }, { id: 'desc' }],
     });
-    return rows.map((row) => this.presentAttendance(row));
+    return rows.map((row) => presentAttendanceDto(row));
   }
 
   async listAttendance(query: AttendanceListQueryDto, user: RequestUser) {
@@ -173,53 +144,55 @@ export class ClinicalService {
       status: query.status,
       date: this.dateRange(query.from, query.to),
     };
+    const safeLimit = Math.min(100, Math.max(1, query.limit));
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.attendance.findMany({
         where,
-        include: attendanceRelations,
-        orderBy: { date: 'desc' },
-        skip: (query.page - 1) * query.limit,
-        take: query.limit,
+        include: ATTENDANCE_INCLUDE,
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        skip: (query.page - 1) * safeLimit,
+        take: safeLimit,
       }),
       this.prisma.attendance.count({ where }),
     ]);
     return {
-      items: rows.map((row) => this.presentAttendance(row)),
-      meta: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) },
+      items: rows.map((row) => presentAttendanceDto(row)),
+      meta: { page: query.page, limit: safeLimit, total, totalPages: Math.ceil(total / safeLimit) },
     };
   }
 
   async assessments(childId: string, user: RequestUser) {
     await this.access.assertChildAccess(user, childId);
     const rows = await this.prisma.assessment.findMany({
-      where: { childId }, include: assessmentRelations, orderBy: { assessedAt: 'desc' },
+      where: { childId }, include: ASSESSMENT_INCLUDE, orderBy: [{ assessedAt: 'desc' }, { id: 'desc' }],
     });
-    return rows.map((row) => this.presentAssessment(row));
+    return rows.map((row) => presentAssessmentDto(row));
   }
 
   async listAssessments(query: ClinicalListQueryDto, user: RequestUser) {
     const where = await this.assessmentWhere(query, user);
+    const safeLimit = Math.min(100, Math.max(1, query.limit));
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.assessment.findMany({
         where,
-        include: assessmentRelations,
-        orderBy: { assessedAt: 'desc' },
-        skip: (query.page - 1) * query.limit,
-        take: query.limit,
+        include: ASSESSMENT_INCLUDE,
+        orderBy: [{ assessedAt: 'desc' }, { id: 'desc' }],
+        skip: (query.page - 1) * safeLimit,
+        take: safeLimit,
       }),
       this.prisma.assessment.count({ where }),
     ]);
     return {
-      items: rows.map((row) => this.presentAssessment(row)),
-      meta: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) },
+      items: rows.map((row) => presentAssessmentDto(row)),
+      meta: { page: query.page, limit: safeLimit, total, totalPages: Math.ceil(total / safeLimit) },
     };
   }
 
   async assessmentById(id: string, user: RequestUser) {
-    const row = await this.prisma.assessment.findUnique({ where: { id }, include: assessmentRelations });
+    const row = await this.prisma.assessment.findUnique({ where: { id }, include: ASSESSMENT_INCLUDE });
     if (!row) throw new NotFoundException('Assessment not found');
     await this.access.assertChildAccess(user, row.childId);
-    return this.presentAssessment(row);
+    return presentAssessmentDto(row);
   }
 
   async createAssessment(dto: CreateAssessmentDto, user: RequestUser) {
@@ -228,52 +201,53 @@ export class ClinicalService {
     await this.assertSpecialistChild(specialistId, dto.childId);
     const assessedAt = dto.assessedAt ? this.requireNotFuture(dto.assessedAt, 'Assessment date') : new Date();
     const result = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.assessment.create({ data: { ...dto, specialistId, assessedAt }, include: assessmentRelations });
+      const row = await tx.assessment.create({ data: { ...dto, specialistId, assessedAt }, include: ASSESSMENT_INCLUDE });
       await this.notifyParents(dto.childId, 'ASSESSMENT', 'New assessment available', 'A specialist added an assessment update.', row.id, tx);
       return row;
     });
-    return this.presentAssessment(result);
+    return presentAssessmentDto(result);
   }
 
   async updateAssessment(id: string, dto: UpdateAssessmentDto, user: RequestUser) {
     const row = await this.prisma.assessment.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Assessment not found');
     await this.assertSpecialistOwner(row.specialistId, user);
-    const updated = await this.prisma.assessment.update({ where: { id }, data: dto, include: assessmentRelations });
-    return this.presentAssessment(updated);
+    const updated = await this.prisma.assessment.update({ where: { id }, data: dto, include: ASSESSMENT_INCLUDE });
+    return presentAssessmentDto(updated);
   }
 
   async progress(childId: string, user: RequestUser) {
     await this.access.assertChildAccess(user, childId);
     const rows = await this.prisma.progressEntry.findMany({
-      where: { childId }, include: progressRelations, orderBy: { occurredAt: 'desc' },
+      where: { childId }, include: PROGRESS_INCLUDE, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
     });
-    return rows.map((row) => this.presentProgress(row));
+    return rows.map((row) => presentProgressDto(row));
   }
 
   async listProgress(query: ClinicalListQueryDto, user: RequestUser) {
     const where = await this.progressWhere(query, user);
+    const safeLimit = Math.min(100, Math.max(1, query.limit));
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.progressEntry.findMany({
         where,
-        include: progressRelations,
-        orderBy: { occurredAt: 'desc' },
-        skip: (query.page - 1) * query.limit,
-        take: query.limit,
+        include: PROGRESS_INCLUDE,
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        skip: (query.page - 1) * safeLimit,
+        take: safeLimit,
       }),
       this.prisma.progressEntry.count({ where }),
     ]);
     return {
-      items: rows.map((row) => this.presentProgress(row)),
-      meta: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) },
+      items: rows.map((row) => presentProgressDto(row)),
+      meta: { page: query.page, limit: safeLimit, total, totalPages: Math.ceil(total / safeLimit) },
     };
   }
 
   async progressById(id: string, user: RequestUser) {
-    const row = await this.prisma.progressEntry.findUnique({ where: { id }, include: progressRelations });
+    const row = await this.prisma.progressEntry.findUnique({ where: { id }, include: PROGRESS_INCLUDE });
     if (!row) throw new NotFoundException('Progress entry not found');
     await this.access.assertChildAccess(user, row.childId);
-    return this.presentProgress(row);
+    return presentProgressDto(row);
   }
 
   async createProgress(dto: CreateProgressDto, user: RequestUser) {
@@ -284,12 +258,12 @@ export class ClinicalService {
     const result = await this.prisma.$transaction(async (tx) => {
       const row = await tx.progressEntry.create({
         data: { ...dto, specialistId, occurredAt, createdById: user.id },
-        include: progressRelations,
+        include: PROGRESS_INCLUDE,
       });
       await this.notifyParents(dto.childId, 'PROGRESS', 'New progress update', 'A specialist added a progress update.', row.id, tx);
       return row;
     });
-    return this.presentProgress(result);
+    return presentProgressDto(result);
   }
 
   async updateProgress(id: string, dto: UpdateProgressDto, user: RequestUser) {
@@ -298,9 +272,9 @@ export class ClinicalService {
     await this.assertSpecialistOwner(row.specialistId, user);
     const occurredAt = dto.occurredAt ? this.requireNotFuture(dto.occurredAt, 'Progress date') : undefined;
     const updated = await this.prisma.progressEntry.update({
-      where: { id }, data: { ...dto, occurredAt }, include: progressRelations,
+      where: { id }, data: { ...dto, occurredAt }, include: PROGRESS_INCLUDE,
     });
-    return this.presentProgress(updated);
+    return presentProgressDto(updated);
   }
 
   private async assessmentWhere(query: ClinicalListQueryDto, user: RequestUser): Promise<Prisma.AssessmentWhereInput> {
@@ -375,44 +349,6 @@ export class ClinicalService {
     if (Number.isNaN(date.getTime())) throw new BadRequestException(`${label} is invalid`);
     if (date.getTime() > Date.now()) throw new BadRequestException(`${label} cannot be in the future`);
     return date;
-  }
-
-  private presentAssessment<T extends ClinicalRelations & { assessedAt: Date }>(row: T) {
-    if (!row.child || !row.specialist?.user) {
-      throw new InternalServerErrorException('Assessment relation integrity violation');
-    }
-    return {
-      ...row,
-      assessmentDate: row.assessedAt,
-      child: { ...row.child, fullName: `${row.child.firstName} ${row.child.lastName}`.trim() },
-      specialist: { ...row.specialist, fullName: row.specialist.user.fullName },
-    };
-  }
-
-  private presentProgress<T extends ProgressRelations & { occurredAt: Date }>(row: T) {
-    if (!row.child || !row.specialist?.user) {
-      throw new InternalServerErrorException('Progress relation integrity violation');
-    }
-    return {
-      ...row,
-      progressDate: row.occurredAt,
-      child: { ...row.child, fullName: `${row.child.firstName} ${row.child.lastName}`.trim() },
-      specialist: { ...row.specialist, fullName: row.specialist.user.fullName },
-      recordedBy: row.createdBy,
-    };
-  }
-
-  private presentAttendance(row: AttendanceWithRelations) {
-    if (!row.child) {
-      throw new InternalServerErrorException('Attendance child relation integrity violation');
-    }
-    return {
-      ...row,
-      child: { ...row.child, fullName: `${row.child.firstName} ${row.child.lastName}`.trim() },
-      specialist: row.specialist
-        ? { ...row.specialist, fullName: row.specialist.user.fullName }
-        : null,
-    };
   }
 
   private async resolveSpecialist(requestedId: string | undefined, user: RequestUser): Promise<string> {

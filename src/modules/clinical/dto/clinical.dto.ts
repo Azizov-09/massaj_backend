@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AttendanceStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsDateString, IsEnum, IsInt, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min } from 'class-validator';
+import { IsDateString, IsEnum, IsInt, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 
 export class CreateAttendanceDto {
   @ApiPropertyOptional({ description: 'Appointment UUID; one attendance record is allowed per appointment' })
@@ -86,6 +86,51 @@ export class CreateAssessmentDto {
   @MaxLength(3000)
   sessionResponse?: string;
 
+  @ApiPropertyOptional({ description: 'Movement score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  movementScore?: number | null;
+
+  @ApiPropertyOptional({ description: 'Coordination score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  coordinationScore?: number | null;
+
+  @ApiPropertyOptional({ description: 'Flexibility score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  flexibilityScore?: number | null;
+
+  @ApiPropertyOptional({ description: 'Activity tolerance score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  activityToleranceScore?: number | null;
+
+  @ApiPropertyOptional({ description: 'Session response score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  sessionResponseScore?: number | null;
+
   @ApiProperty({ description: 'Comprehensive professional clinical observation' })
   @IsString()
   @Length(1, 5000)
@@ -127,6 +172,51 @@ export class UpdateAssessmentDto {
   @IsString()
   @MaxLength(3000)
   sessionResponse?: string;
+
+  @ApiPropertyOptional({ description: 'Movement score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  movementScore?: number | null;
+
+  @ApiPropertyOptional({ description: 'Coordination score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  coordinationScore?: number | null;
+
+  @ApiPropertyOptional({ description: 'Flexibility score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  flexibilityScore?: number | null;
+
+  @ApiPropertyOptional({ description: 'Activity tolerance score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  activityToleranceScore?: number | null;
+
+  @ApiPropertyOptional({ description: 'Session response score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  sessionResponseScore?: number | null;
 
   @ApiPropertyOptional({ description: 'Comprehensive professional clinical observation' })
   @IsOptional()
