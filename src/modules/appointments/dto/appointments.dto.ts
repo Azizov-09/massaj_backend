@@ -2,81 +2,58 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AppointmentStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
-  IsDateString,
   IsEnum,
   IsInt,
   IsOptional,
   IsString,
   IsUUID,
   Length,
+  Matches,
   Max,
   Min,
   ValidateIf,
 } from 'class-validator';
 
 export class CreateAppointmentDto {
-  @ApiProperty()
+  @ApiProperty({ description: 'Child UUID' })
   @IsUUID()
   childId!: string;
 
-  @ApiProperty()
+  @ApiProperty({ description: 'ServiceAssignment UUID' })
   @IsUUID()
-  parentId!: string;
+  assignmentId!: string;
 
-  @ApiProperty()
-  @IsUUID()
-  specialistId!: string;
-
-  @ApiProperty()
-  @IsUUID()
-  serviceId!: string;
-
-  @ApiProperty({ description: 'Appointment start time in ISO 8601 format' })
-  @IsDateString()
-  startAt!: string;
-
-  @ApiPropertyOptional({ description: 'Stable identifier shared by every appointment in a course' })
-  @ValidateIf((dto: CreateAppointmentDto) => dto.sequenceNumber !== undefined)
+  @ApiProperty({ description: 'Appointment calendar date (YYYY-MM-DD in clinic timezone)' })
   @IsString()
-  @Length(3, 100)
-  courseKey?: string;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "Sana YYYY-MM-DD formatida bo'lishi kerak" })
+  date!: string;
 
-  @ApiPropertyOptional({ minimum: 1, maximum: 100 })
-  @ValidateIf((dto: CreateAppointmentDto) => dto.courseKey !== undefined)
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(100)
-  sequenceNumber?: number;
+  @ApiPropertyOptional({
+    description: 'Local start time (HH:mm) or null for an unscheduled daily slot',
+    nullable: true,
+    example: '10:30',
+  })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsString()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: "Vaqt HH:mm formatida bo'lishi kerak" })
+  startTime?: string | null;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Original appointment UUID being replaced/rescheduled' })
+  @IsOptional()
+  @IsUUID()
+  rescheduledFrom?: string;
+
+  @ApiPropertyOptional({ maxLength: 1000 })
   @IsOptional()
   @IsString()
   @Length(1, 1000)
   notes?: string;
-}
 
-export class UpdateAppointmentDto {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsUUID()
-  specialistId?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsUUID()
-  serviceId?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsDateString()
-  startAt?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
+  @ApiProperty({ description: 'Client idempotency key (8..255 chars)' })
   @IsString()
-  @Length(1, 1000)
-  notes?: string;
+  @Length(8, 255)
+  idempotencyKey!: string;
 }
 
 export class UpdateAppointmentStatusDto {
@@ -94,6 +71,11 @@ export class AppointmentQueryDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsUUID()
+  assignmentId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
   specialistId?: string;
 
   @ApiPropertyOptional({ enum: AppointmentStatus })
@@ -101,14 +83,16 @@ export class AppointmentQueryDto {
   @IsEnum(AppointmentStatus)
   status?: AppointmentStatus;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Start date (YYYY-MM-DD or ISO 8601)' })
   @IsOptional()
-  @IsDateString()
+  @IsString()
+  @Length(10, 40)
   from?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'End date (YYYY-MM-DD or ISO 8601)' })
   @IsOptional()
-  @IsDateString()
+  @IsString()
+  @Length(10, 40)
   to?: string;
 
   @ApiPropertyOptional({ default: 1 })

@@ -44,7 +44,16 @@ async function bootstrap(): Promise<void> {
     origin: allowedOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Requested-With',
+      'Accept',
+      'Origin',
+      'X-Request-Id',
+      'Idempotency-Key',
+    ],
+    exposedHeaders: ['X-Request-Id'],
   });
 
   // Strict Global Validation Pipe
@@ -90,6 +99,7 @@ async function bootstrap(): Promise<void> {
     .addTag('Profiles', 'Admin, Specialist, and Parent account profile operations')
     .addTag('Children', 'Child records, intake profiles, and parental custody delegation')
     .addTag('Appointments', 'Course scheduling, calendar visibility, and appointment lifecycle')
+    .addTag('Service Assignments', 'Service course assignments, session capacity, and extensions')
     .addTag('Clinical Records', 'Clinical assessments, attendance, and developmental progress')
     .addTag('Finance', 'Payments, balance calculations, refunds, and double-entry ledger transactions')
     .addTag('Services', 'Clinic therapy service catalog, duration, and price tiers')

@@ -2,285 +2,514 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  GoneException,
   Injectable,
-  InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
-import { AppointmentStatus, Prisma, Role, ServiceStatus, SpecialistStatus, UserStatus } from '@prisma/client';
+import {
+  AppointmentStatus,
+  AttendanceStatus,
+  NotificationType,
+  Prisma,
+  Role,
+  ServiceAssignmentStatus,
+} from '@prisma/client';
+import { DomainErrorCode } from '../../common/errors/domain-codes';
+import { IdempotencyService } from '../../common/idempotency/idempotency.service';
+import {
+  acquireCanonicalAdvisoryLocks,
+  isPrismaUniqueViolation,
+} from '../../common/idempotency/idempotency.util';
+import {
+  parseCalendarDate,
+  parseLocalTime,
+  parseQueryRangeBound,
+} from '../../common/time/center-time.util';
 import { RequestUser } from '../../common/types/request-user.type';
 import { PrismaService } from '../../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { AppointmentQueryDto, CreateAppointmentDto, UpdateAppointmentDto } from './dto/appointments.dto';
+import { AppointmentSchedulingService } from './appointment-scheduling.service';
+import { AppointmentQueryDto, CreateAppointmentDto } from './dto/appointments.dto';
+import {
+  APPOINTMENT_SELECT,
+  AppointmentDto,
+  presentAppointment,
+} from './presenters/appointment.presenter';
 
-const relations = {
-  child: { select: { id: true, firstName: true, lastName: true } },
-  parent: { select: { id: true, user: { select: { id: true, fullName: true, phone: true } } } },
-  specialist: { select: { id: true, user: { select: { fullName: true } } } },
-  service: { select: { id: true, name: true, durationMinutes: true, price: true } },
-  attendance: true,
-} satisfies Prisma.AppointmentInclude;
+const NON_FINANCIAL_ALLOWED_TRANSITIONS: Partial<Record<AppointmentStatus, AppointmentStatus[]>> = {
+  SCHEDULED: [AppointmentStatus.CONFIRMED, AppointmentStatus.CANCELLED],
+  CONFIRMED: [AppointmentStatus.CANCELLED],
+  IN_PROGRESS: [AppointmentStatus.CANCELLED],
+};
 
-type AppointmentWithRelations = Prisma.AppointmentGetPayload<{ include: typeof relations }>;
-
-const editableAppointmentStatuses: AppointmentStatus[] = [
-  AppointmentStatus.SCHEDULED,
-  AppointmentStatus.CONFIRMED,
+const ATTENDANCE_ONLY_STATUSES: AppointmentStatus[] = [
+  AppointmentStatus.COMPLETED,
+  AppointmentStatus.NO_SHOW,
 ];
-const attendanceOnlyStatuses: AppointmentStatus[] = [AppointmentStatus.COMPLETED, AppointmentStatus.NO_SHOW];
 
 @Injectable()
 export class AppointmentsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly notifications: NotificationsService,
+    private readonly scheduling: AppointmentSchedulingService,
+    private readonly idempotency: IdempotencyService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
-  async create(dto: CreateAppointmentDto, user: RequestUser) {
-    const prepared = await this.validateInput(dto);
-    const result = await this.prisma.$transaction(async (tx) => {
-      await this.assertAvailable(tx, dto.childId, dto.specialistId, prepared.startAt, prepared.endAt);
-      const appointment = await tx.appointment.create({
-        data: { ...dto, startAt: prepared.startAt, endAt: prepared.endAt },
-        include: relations,
-      });
-      const notification = await this.notifications.create(
-        {
-          userId: prepared.parentUserId,
-          type: 'APPOINTMENT',
-          title: 'Yangi qabul belgilandi',
-          message: `${appointment.service.name} qabuli ${(appointment.startAt ?? prepared.startAt).toISOString()} vaqtiga belgilandi.`,
-          relatedEntity: 'Appointment',
-          relatedEntityId: appointment.id,
-          dedupeKey: `appointment-created:${appointment.id}`,
-          allowSms: false,
+  async create(dto: CreateAppointmentDto, user: RequestUser): Promise<AppointmentDto> {
+    const parsedDate = parseCalendarDate(dto.date);
+    const localTime = dto.startTime ? parseLocalTime(dto.startTime).formatted : null;
+    const trimmedNotes = dto.notes?.trim() || undefined;
+
+    const { specialistId: ownerSpecialistId } = await this.scheduling.authorizeOwnerSpecialist(user);
+    let postCommitNotification: { userId: string; payload: unknown } | null = null;
+    let conflictContext: {
+      childId: string;
+      specialistId: string;
+      intervals: ReturnType<AppointmentSchedulingService['buildReservationRows']>['intervals'];
+      rescheduledFromId?: string;
+      assignmentId?: string;
+    } = {
+      childId: dto.childId,
+      specialistId: ownerSpecialistId,
+      intervals: [],
+      rescheduledFromId: dto.rescheduledFrom,
+      assignmentId: dto.assignmentId,
+    };
+
+    try {
+      const { response } = await this.idempotency.execute<AppointmentDto>({
+        scope: `user:${user.id}`,
+        operationType: 'CREATE_APPOINTMENT',
+        clientKey: dto.idempotencyKey,
+        normalizedPayload: {
+          childId: dto.childId,
+          assignmentId: dto.assignmentId,
+          date: parsedDate.isoDate,
+          startTime: localTime,
+          rescheduledFrom: dto.rescheduledFrom ?? null,
+          notes: trimmedNotes ?? null,
         },
-        tx,
-      );
-      await tx.activityLog.create({
-        data: {
-          userId: user.id,
-          action: 'APPOINTMENT_CREATED',
-          entity: 'Appointment',
-          entityId: appointment.id,
-          description: `Scheduled appointment for child ${appointment.childId}`,
+        authorize: async () => {
+          await this.scheduling.authorizeOwnerSpecialist(user);
+        },
+        run: async (tx) => {
+          const lockKeys = [`assignment:${dto.assignmentId}`, `child:${dto.childId}`];
+          if (dto.rescheduledFrom) {
+            lockKeys.push(`reschedule:${dto.rescheduledFrom}`);
+          }
+          await acquireCanonicalAdvisoryLocks(tx, lockKeys);
+
+          const assignment = await tx.serviceAssignment.findUnique({
+            where: { id: dto.assignmentId },
+            select: {
+              id: true,
+              childId: true,
+              parentId: true,
+              serviceId: true,
+              specialistId: true,
+              serviceNameSnapshot: true,
+              priceSnapshot: true,
+              durationMinutesSnapshot: true,
+              totalSessions: true,
+              completedSessions: true,
+              timezone: true,
+              status: true,
+              parent: { select: { userId: true } },
+            },
+          });
+
+          if (!assignment) {
+            throw new NotFoundException({
+              code: DomainErrorCode.ASSIGNMENT_NOT_FOUND,
+              message: 'Biriktirilgan xizmat topilmadi',
+            });
+          }
+          if (assignment.childId !== dto.childId) {
+            throw new ConflictException({
+              code: DomainErrorCode.ASSIGNMENT_CHILD_MISMATCH,
+              message: "Biriktirilgan xizmat ko'rsatilgan bolaga tegishli emas",
+            });
+          }
+          if (assignment.status !== ServiceAssignmentStatus.ACTIVE) {
+            throw new ConflictException({
+              code: DomainErrorCode.ASSIGNMENT_NOT_ACTIVE,
+              message: 'Faqat faol xizmat biriktirishida qabul yaratish mumkin',
+            });
+          }
+
+          await this.scheduling.requireActiveChildAndService(tx, dto.childId, assignment.serviceId);
+          const specialistId = assignment.specialistId ?? ownerSpecialistId;
+          await this.scheduling.requireActiveSpecialist(tx, specialistId);
+
+          // Acquire specialist lock in strict lexicographical step if not yet locked ('specialist:' > 'reschedule:' > 'child:' > 'assignment:')
+          await acquireCanonicalAdvisoryLocks(tx, [`specialist:${specialistId}`]);
+
+          const excludedIds: string[] = [];
+
+          if (dto.rescheduledFrom) {
+            const source = await tx.appointment.findUnique({
+              where: { id: dto.rescheduledFrom },
+              select: {
+                id: true,
+                childId: true,
+                assignmentId: true,
+                status: true,
+                attendanceStatus: true,
+              },
+            });
+            if (!source) {
+              throw new NotFoundException({
+                code: DomainErrorCode.APPOINTMENT_NOT_FOUND,
+                message: "Ko'chirilayotgan asl qabul topilmadi",
+              });
+            }
+            if (source.childId !== dto.childId || source.assignmentId !== assignment.id) {
+              throw new ConflictException({
+                code: DomainErrorCode.RESCHEDULE_MISMATCH,
+                message: "Ko'chirilayotgan qabul ushbu bola va xizmat biriktirishiga mos emas",
+              });
+            }
+            if (
+              source.status === AppointmentStatus.COMPLETED ||
+              source.attendanceStatus === AttendanceStatus.PRESENT ||
+              source.attendanceStatus === AttendanceStatus.LATE
+            ) {
+              throw new ConflictException({
+                code: DomainErrorCode.CANNOT_RESCHEDULE_COMPLETED,
+                message: "Bajarilgan qabulni boshqa kunga ko'chirib bo'lmaydi",
+              });
+            }
+            if (source.status === AppointmentStatus.CANCELLED) {
+              throw new ConflictException({
+                code: DomainErrorCode.CANNOT_RESCHEDULE_CANCELLED,
+                message: "Bekor qilingan qabulni ko'chirib bo'lmaydi",
+              });
+            }
+            if (source.status === AppointmentStatus.IN_PROGRESS) {
+              throw new ConflictException({
+                code: DomainErrorCode.CANNOT_RESCHEDULE_IN_PROGRESS,
+                message: "Jarayondagi qabulni ko'chirib bo'lmaydi",
+              });
+            }
+
+            const existingReplacement = await tx.appointment.findFirst({
+              where: {
+                rescheduledFromId: source.id,
+                status: { not: AppointmentStatus.CANCELLED },
+              },
+              select: { id: true },
+            });
+            if (existingReplacement) {
+              throw new ConflictException({
+                code: DomainErrorCode.RESCHEDULE_ALREADY_EXISTS,
+                message: "Ushbu qabul uchun faol ko'chirish allaqachon yaratilgan",
+              });
+            }
+
+            // Active pre-session reschedules release the old slot atomically; NO_SHOW/ABSENT history stays immutable.
+            if (
+              source.status === AppointmentStatus.SCHEDULED ||
+              source.status === AppointmentStatus.CONFIRMED
+            ) {
+              await tx.appointment.update({
+                where: { id: source.id },
+                data: {
+                  status: AppointmentStatus.CANCELLED,
+                  version: { increment: 1 },
+                },
+              });
+              excludedIds.push(source.id);
+            }
+          }
+
+          const remainingSessions = assignment.totalSessions - assignment.completedSessions;
+          const activePendingCount = await tx.appointment.count({
+            where: {
+              assignmentId: assignment.id,
+              status: {
+                in: [
+                  AppointmentStatus.SCHEDULED,
+                  AppointmentStatus.CONFIRMED,
+                  AppointmentStatus.IN_PROGRESS,
+                ],
+              },
+            },
+          });
+
+          if (activePendingCount >= remainingSessions) {
+            throw new ConflictException({
+              code: DomainErrorCode.ASSIGNMENT_CAPACITY_EXCEEDED,
+              message: "Ushbu xizmat biriktirishida bo'sh seans qolmagan",
+            });
+          }
+
+          const timeZone = assignment.timezone || (await this.scheduling.resolveCenterTimeZone(tx));
+          const { rows, intervals } = this.scheduling.buildReservationRows({
+            assignmentId: assignment.id,
+            childId: assignment.childId,
+            parentId: assignment.parentId,
+            specialistId,
+            serviceId: assignment.serviceId,
+            serviceNameSnapshot: assignment.serviceNameSnapshot,
+            priceSnapshot: assignment.priceSnapshot,
+            durationMinutesSnapshot: assignment.durationMinutesSnapshot,
+            dates: [parsedDate.isoDate],
+            localTime,
+            timeZone,
+            rescheduledFromId: dto.rescheduledFrom,
+            notes: trimmedNotes,
+          });
+
+          conflictContext = {
+            childId: assignment.childId,
+            specialistId,
+            intervals,
+            rescheduledFromId: dto.rescheduledFrom,
+            assignmentId: assignment.id,
+          };
+
+          await this.scheduling.assertTimedSlotsAvailable(tx, {
+            specialistId,
+            childId: assignment.childId,
+            intervals,
+            excludeAppointmentIds: excludedIds,
+          });
+
+          const rowInput = rows[0]!;
+          const created = await tx.appointment.create({
+            data: rowInput,
+            select: APPOINTMENT_SELECT,
+          });
+
+          if (this.notifications) {
+            const notif = await this.notifications.create(
+              {
+                userId: assignment.parent.userId,
+                type: NotificationType.APPOINTMENT,
+                title: 'Yangi qabul belgilandi',
+                message: `${assignment.serviceNameSnapshot} qabuli ${parsedDate.isoDate}${localTime ? ` ${localTime}` : ''} sanasiga belgilandi.`,
+                relatedEntity: 'Appointment',
+                relatedEntityId: created.id,
+                dedupeKey: `appointment-created:${created.id}`,
+                allowSms: false,
+              },
+              tx,
+            );
+            if (notif) {
+              postCommitNotification = { userId: assignment.parent.userId, payload: notif };
+            }
+          }
+
+          await tx.activityLog.create({
+            data: {
+              userId: user.id,
+              action: dto.rescheduledFrom ? 'APPOINTMENT_RESCHEDULED' : 'APPOINTMENT_CREATED',
+              entity: 'Appointment',
+              entityId: created.id,
+              description: dto.rescheduledFrom
+                ? `Rescheduled appointment from ${dto.rescheduledFrom} to ${parsedDate.isoDate}`
+                : `Reserved appointment for assignment ${assignment.id} on ${parsedDate.isoDate}`,
+              metadata: {
+                assignmentId: assignment.id,
+                rescheduledFromId: dto.rescheduledFrom ?? null,
+                scheduledDate: parsedDate.isoDate,
+                startTime: localTime,
+              },
+            },
+          });
+
+          const presented = presentAppointment(created, user.role);
+          return {
+            response: presented,
+            resourceType: 'Appointment',
+            resourceId: created.id,
+          };
         },
       });
-      return { appointment, notification };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-    if (result.notification) this.notifications.emitRealtimeNotification(prepared.parentUserId, result.notification);
-    return this.presentAppointment(result.appointment);
+
+      if (postCommitNotification && this.notifications) {
+        const toSend = postCommitNotification as { userId: string; payload: unknown };
+        this.notifications.emitRealtimeNotification(toSend.userId, toSend.payload);
+      }
+
+      return response;
+    } catch (error) {
+      if (isPrismaUniqueViolation(error)) {
+        await this.scheduling.rethrowMappedUniqueConflict(error, conflictContext);
+      }
+      throw error;
+    }
   }
 
   async list(query: AppointmentQueryDto, user: RequestUser) {
-    const where: Prisma.AppointmentWhereInput = {
-      ...(await this.accessWhere(user)),
-      childId: query.childId,
-      specialistId: query.specialistId,
-      status: query.status,
-      startAt: this.dateRange(query.from, query.to),
-    };
+    const timeZone = await this.scheduling.resolveCenterTimeZone();
+    const rangeFilter = this.buildScheduleRangeWhere(query.from, query.to, timeZone);
+
+    const andFilters: Prisma.AppointmentWhereInput[] = [await this.accessWhere(user)];
+    if (query.childId) andFilters.push({ childId: query.childId });
+    if (query.assignmentId) andFilters.push({ assignmentId: query.assignmentId });
+    if (query.specialistId) andFilters.push({ specialistId: query.specialistId });
+    if (query.status) andFilters.push({ status: query.status });
+    if (rangeFilter) andFilters.push(rangeFilter);
+
+    const where: Prisma.AppointmentWhereInput = andFilters.length === 1 ? andFilters[0]! : { AND: andFilters };
+
     const [items, total] = await this.prisma.$transaction([
       this.prisma.appointment.findMany({
         where,
-        include: relations,
-        orderBy: { startAt: 'asc' },
+        select: APPOINTMENT_SELECT,
+        orderBy: [
+          { scheduledDate: { sort: 'asc', nulls: 'last' } },
+          { scheduledLocalTime: { sort: 'asc', nulls: 'last' } },
+          { startAt: { sort: 'asc', nulls: 'last' } },
+          { id: 'asc' },
+        ],
         skip: (query.page - 1) * query.limit,
         take: query.limit,
       }),
       this.prisma.appointment.count({ where }),
     ]);
+
     return {
-      items: items.map((item) => this.presentAppointment(item)),
-      meta: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) },
+      items: items.map((item) => presentAppointment(item, user.role)),
+      meta: {
+        page: query.page,
+        limit: query.limit,
+        total,
+        totalPages: Math.ceil(total / query.limit),
+      },
     };
   }
 
-  async get(id: string, user: RequestUser) {
-    const row = await this.prisma.appointment.findFirst({ where: { id, ...(await this.accessWhere(user)) }, include: relations });
-    if (!row) throw new NotFoundException('Appointment not found');
-    return this.presentAppointment(row);
-  }
-
-  async update(id: string, dto: UpdateAppointmentDto, user: RequestUser) {
-    const existing = await this.prisma.appointment.findUnique({ where: { id } });
-    if (!existing) throw new NotFoundException('Appointment not found');
-    if (!editableAppointmentStatuses.includes(existing.status)) {
-      throw new ConflictException('Only scheduled or confirmed appointments can be edited');
-    }
-    const startAtInput = dto.startAt ?? existing.startAt?.toISOString();
-    if (!startAtInput) {
-      throw new BadRequestException('Appointment start time is required when updating schedule');
-    }
-    const prepared = await this.validateInput({
-      childId: existing.childId,
-      parentId: existing.parentId,
-      specialistId: dto.specialistId ?? existing.specialistId,
-      serviceId: dto.serviceId ?? existing.serviceId,
-      startAt: startAtInput,
+  async get(id: string, user: RequestUser): Promise<AppointmentDto> {
+    const row = await this.prisma.appointment.findFirst({
+      where: {
+        AND: [{ id }, await this.accessWhere(user)],
+      },
+      select: APPOINTMENT_SELECT,
     });
-    const result = await this.prisma.$transaction(async (tx) => {
-      await this.assertAvailable(
-        tx,
-        existing.childId,
-        dto.specialistId ?? existing.specialistId,
-        prepared.startAt,
-        prepared.endAt,
-        id,
-      );
-      const updated = await tx.appointment.update({
-        where: { id },
-        data: {
-          specialistId: dto.specialistId,
-          serviceId: dto.serviceId,
-          startAt: prepared.startAt,
-          endAt: prepared.endAt,
-          notes: dto.notes,
-        },
-        include: relations,
+    if (!row) {
+      throw new NotFoundException({
+        code: DomainErrorCode.APPOINTMENT_NOT_FOUND,
+        message: 'Qabul topilmadi',
       });
-      await tx.activityLog.create({
-        data: { userId: user.id, action: 'APPOINTMENT_UPDATED', entity: 'Appointment', entityId: id, description: 'Appointment schedule updated' },
-      });
-      return updated;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-    return this.presentAppointment(result);
+    }
+    return presentAppointment(row, user.role);
   }
 
-  async updateStatus(id: string, status: AppointmentStatus, user: RequestUser) {
-    const appointment = await this.prisma.appointment.findUnique({ where: { id } });
-    if (!appointment) throw new NotFoundException('Appointment not found');
+  retireLegacyUpdate(): never {
+    throw new GoneException({
+      code: DomainErrorCode.LEGACY_APPOINTMENT_PATCH_RETIRED,
+      message:
+        "Eski PATCH /appointments/:id bekor qilingan. Qabulni ko'chirish uchun rescheduledFrom bilan POST /appointments dan foydalaning",
+    });
+  }
+
+  async updateStatus(id: string, status: AppointmentStatus, user: RequestUser): Promise<AppointmentDto> {
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { id },
+      select: { id: true, specialistId: true, status: true },
+    });
+    if (!appointment) {
+      throw new NotFoundException({
+        code: DomainErrorCode.APPOINTMENT_NOT_FOUND,
+        message: 'Qabul topilmadi',
+      });
+    }
+
     if (user.role === Role.SPECIALIST) {
-      const specialist = await this.prisma.specialist.findUnique({ where: { userId: user.id }, select: { id: true } });
-      if (!specialist || specialist.id !== appointment.specialistId) throw new ForbiddenException('Appointment belongs to another specialist');
+      const specialist = await this.prisma.specialist.findUnique({
+        where: { userId: user.id },
+        select: { id: true },
+      });
+      if (!specialist || specialist.id !== appointment.specialistId) {
+        throw new ForbiddenException({
+          code: DomainErrorCode.FORBIDDEN,
+          message: 'Qabul boshqa mutaxassisga tegishli',
+        });
+      }
     }
-    if (attendanceOnlyStatuses.includes(status)) {
-      throw new BadRequestException('Record attendance to complete or mark an appointment as no-show');
+
+    if (ATTENDANCE_ONLY_STATUSES.includes(status)) {
+      throw new BadRequestException({
+        code: DomainErrorCode.VALIDATION_ERROR,
+        message: 'COMPLETED yoki NO_SHOW holati faqat davomat tasdiqlash orqali belgilanadi',
+      });
     }
-    const allowed: Partial<Record<AppointmentStatus, AppointmentStatus[]>> = {
-      SCHEDULED: [AppointmentStatus.CONFIRMED, AppointmentStatus.CANCELLED],
-      CONFIRMED: [AppointmentStatus.IN_PROGRESS, AppointmentStatus.CANCELLED],
-      IN_PROGRESS: [AppointmentStatus.CANCELLED],
-    };
-    if (!(allowed[appointment.status] ?? []).includes(status)) {
-      throw new ConflictException(`Cannot change appointment from ${appointment.status} to ${status}`);
+
+    const allowedNext = NON_FINANCIAL_ALLOWED_TRANSITIONS[appointment.status] ?? [];
+    if (!allowedNext.includes(status)) {
+      throw new ConflictException({
+        code: DomainErrorCode.CONFLICT,
+        message: `Qabul holatini ${appointment.status} dan ${status} ga o'zgartirib bo'lmaydi`,
+      });
     }
+
     const updated = await this.prisma.appointment.update({
       where: { id },
-      data: { status },
-      include: relations,
-    });
-    return this.presentAppointment(updated);
-  }
-
-  private async validateInput(dto: Pick<CreateAppointmentDto, 'childId' | 'parentId' | 'specialistId' | 'serviceId' | 'startAt'>) {
-    const startAt = new Date(dto.startAt);
-    if (Number.isNaN(startAt.getTime())) throw new BadRequestException('Invalid appointment start time');
-    const [relation, child, specialist, service, settings] = await Promise.all([
-      this.prisma.childParent.findUnique({
-        where: { childId_parentId: { childId: dto.childId, parentId: dto.parentId } },
-        select: { parent: { select: { userId: true, user: { select: { status: true } } } } },
-      }),
-      this.prisma.child.findUnique({ where: { id: dto.childId }, select: { status: true } }),
-      this.prisma.specialist.findUnique({
-        where: { id: dto.specialistId },
-        select: { status: true, workingDays: true, user: { select: { status: true } } },
-      }),
-      this.prisma.service.findUnique({ where: { id: dto.serviceId }, select: { status: true, durationMinutes: true } }),
-      this.prisma.centerSettings.findFirst({ orderBy: { createdAt: 'asc' }, select: { timezone: true } }),
-    ]);
-    if (!relation) throw new BadRequestException('Parent must be related to the child');
-    if (relation.parent.user.status !== UserStatus.ACTIVE) {
-      throw new BadRequestException('Parent account must be active');
-    }
-    if (!child || child.status !== 'ACTIVE') throw new BadRequestException('Child must be active');
-    if (
-      !specialist ||
-      specialist.status !== SpecialistStatus.ACTIVE ||
-      specialist.user.status !== UserStatus.ACTIVE
-    ) {
-      throw new BadRequestException('Specialist must be active');
-    }
-    if (!service || service.status !== ServiceStatus.ACTIVE) throw new BadRequestException('Service must be active');
-    const isoWeekday = this.isoWeekday(startAt, settings?.timezone ?? 'Asia/Tashkent');
-    if (!specialist.workingDays.includes(isoWeekday)) {
-      throw new ConflictException(`Specialist is not available on ISO weekday ${isoWeekday}`);
-    }
-    return {
-      startAt,
-      endAt: new Date(startAt.getTime() + service.durationMinutes * 60_000),
-      parentUserId: relation.parent.userId,
-    };
-  }
-
-  private async assertAvailable(
-    tx: Prisma.TransactionClient,
-    childId: string,
-    specialistId: string,
-    startAt: Date,
-    endAt: Date,
-    excludeId?: string,
-  ): Promise<void> {
-    const conflict = await tx.appointment.findFirst({
-      where: {
-        id: excludeId ? { not: excludeId } : undefined,
-        status: { not: AppointmentStatus.CANCELLED },
-        startAt: { lt: endAt },
-        endAt: { gt: startAt },
-        OR: [{ childId }, { specialistId }],
+      data: {
+        status,
+        version: { increment: 1 },
       },
-      select: { id: true },
+      select: APPOINTMENT_SELECT,
     });
-    if (conflict) throw new ConflictException('Child or specialist already has an overlapping appointment');
+
+    return presentAppointment(updated, user.role);
   }
 
   private async accessWhere(user: RequestUser): Promise<Prisma.AppointmentWhereInput> {
     if (user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN) return {};
     if (user.role === Role.SPECIALIST) return { specialist: { userId: user.id } };
-    if (user.role === Role.PARENT) return { parent: { userId: user.id } };
-    throw new ForbiddenException('Access denied');
-  }
-
-  private dateRange(from?: string, to?: string): Prisma.DateTimeFilter | undefined {
-    if (!from && !to) return undefined;
-    const range: Prisma.DateTimeFilter = {};
-    if (from) range.gte = new Date(from);
-    if (to) {
-      const end = new Date(to);
-      if (!to.includes('T')) end.setUTCHours(23, 59, 59, 999);
-      range.lte = end;
-    }
-    if (range.gte && range.lte && range.gte > range.lte) throw new BadRequestException('from must be before or equal to to');
-    return range;
-  }
-
-  private isoWeekday(value: Date, timeZone: string): number {
-    try {
-      const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone }).format(value);
-      const weekdays: Record<string, number> = {
-        Mon: 1,
-        Tue: 2,
-        Wed: 3,
-        Thu: 4,
-        Fri: 5,
-        Sat: 6,
-        Sun: 7,
+    if (user.role === Role.PARENT) {
+      return {
+        OR: [
+          { parent: { userId: user.id } },
+          { child: { parents: { some: { parent: { userId: user.id } } } } },
+        ],
       };
-      const result = weekdays[weekday];
-      if (!result) throw new Error('Unknown weekday');
-      return result;
-    } catch {
-      throw new BadRequestException(`Invalid center timezone configuration: ${timeZone}`);
     }
+    throw new ForbiddenException({
+      code: DomainErrorCode.FORBIDDEN,
+      message: "Kirish taqiqlangan",
+    });
   }
 
-  private presentAppointment(row: AppointmentWithRelations) {
-    if (!row.child || !row.specialist?.user || !row.service) {
-      throw new InternalServerErrorException('Appointment relation integrity violation');
+  private buildScheduleRangeWhere(
+    from: string | undefined,
+    to: string | undefined,
+    timeZone: string,
+  ): Prisma.AppointmentWhereInput | undefined {
+    if (!from && !to) return undefined;
+
+    const fromBound = from ? parseQueryRangeBound(from, 'from', timeZone) : undefined;
+    const toBound = to ? parseQueryRangeBound(to, 'to', timeZone) : undefined;
+
+    if (fromBound && toBound && fromBound.utcInstant > toBound.utcInstant) {
+      throw new BadRequestException({
+        code: DomainErrorCode.INVALID_DATE_RANGE,
+        message: "Boshlanish sanasi (from) tugash sanasidan (to) katta bo'lmasligi kerak",
+      });
     }
+
+    const scheduledDateFilter: Prisma.DateTimeNullableFilter = {};
+    const startAtFilter: Prisma.DateTimeNullableFilter = {};
+
+    if (fromBound) {
+      scheduledDateFilter.gte = parseCalendarDate(fromBound.calendarDate).utcMidnight;
+      startAtFilter.gte = fromBound.utcInstant;
+    }
+    if (toBound) {
+      scheduledDateFilter.lte = parseCalendarDate(toBound.calendarDate).utcMidnight;
+      startAtFilter.lte = toBound.utcInstant;
+    }
+
     return {
-      ...row,
-      child: { ...row.child, fullName: `${row.child.firstName} ${row.child.lastName}`.trim() },
-      specialist: { ...row.specialist, fullName: row.specialist.user.fullName },
+      OR: [
+        { scheduledDate: scheduledDateFilter },
+        { AND: [{ scheduledDate: null }, { startAt: startAtFilter }] },
+      ],
     };
   }
 }

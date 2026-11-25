@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
@@ -9,6 +9,8 @@ import { PrismaModule } from '../database/prisma.module';
 import { GlobalExceptionFilter } from '../common/filters/global-exception.filter';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
+import { IdempotencyModule } from '../common/idempotency/idempotency.module';
+import { RequestIdMiddleware } from '../common/middleware/request-id.middleware';
 import { InfrastructureModule } from '../infrastructure/infrastructure.module';
 import { RetiredRoutesController } from '../common/controllers/retired-routes.controller';
 import { AuthModule } from '../modules/auth/auth.module';
@@ -25,6 +27,7 @@ import { AnalyticsModule } from '../modules/analytics/analytics.module';
 import { ReportsModule } from '../modules/reports/reports.module';
 import { AdminsModule } from '../modules/admins/admins.module';
 import { AppointmentsModule } from '../modules/appointments/appointments.module';
+import { ServiceAssignmentsModule } from '../modules/service-assignments/service-assignments.module';
 
 @Module({
   imports: [
@@ -37,6 +40,7 @@ import { AppointmentsModule } from '../modules/appointments/appointments.module'
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     ScheduleModule.forRoot(),
     PrismaModule,
+    IdempotencyModule,
     InfrastructureModule,
     AuthModule,
     ProfilesModule,
@@ -52,6 +56,7 @@ import { AppointmentsModule } from '../modules/appointments/appointments.module'
     ReportsModule,
     AdminsModule,
     AppointmentsModule,
+    ServiceAssignmentsModule,
   ],
   controllers: [RetiredRoutesController],
   providers: [
@@ -61,4 +66,8 @@ import { AppointmentsModule } from '../modules/appointments/appointments.module'
     { provide: APP_FILTER, useClass: GlobalExceptionFilter },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestIdMiddleware).forRoutes('*');
+  }
+}

@@ -8,7 +8,6 @@ import { AppointmentsService } from './appointments.service';
 import {
   AppointmentQueryDto,
   CreateAppointmentDto,
-  UpdateAppointmentDto,
   UpdateAppointmentStatusDto,
 } from './dto/appointments.dto';
 
@@ -20,39 +19,35 @@ export class AppointmentsController {
 
   @Post()
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
-  @ApiOperation({ summary: 'Schedule an appointment' })
+  @ApiOperation({ summary: 'Reserve or reschedule an appointment under a ServiceAssignment' })
   create(@Body() dto: CreateAppointmentDto, @CurrentUser() user: RequestUser) {
     return this.appointments.create(dto, user);
   }
 
   @Get()
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.SPECIALIST, Role.PARENT)
-  @ApiOperation({ summary: 'List appointments visible to the current role' })
+  @ApiOperation({ summary: 'List appointments visible to the current role (stable scheduledDate+id order)' })
   list(@Query() query: AppointmentQueryDto, @CurrentUser() user: RequestUser) {
     return this.appointments.list(query, user);
   }
 
   @Get(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.SPECIALIST, Role.PARENT)
-  @ApiOperation({ summary: 'Get appointment details' })
+  @ApiOperation({ summary: 'Get flat appointment DTO details' })
   get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser) {
     return this.appointments.get(id, user);
   }
 
   @Patch(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
-  @ApiOperation({ summary: 'Reschedule or edit a pending appointment' })
-  update(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: UpdateAppointmentDto,
-    @CurrentUser() user: RequestUser,
-  ) {
-    return this.appointments.update(id, dto, user);
+  @ApiOperation({ summary: 'Retired legacy edit endpoint (returns 410 Gone)' })
+  update() {
+    return this.appointments.retireLegacyUpdate();
   }
 
   @Patch(':id/status')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.SPECIALIST)
-  @ApiOperation({ summary: 'Confirm, start, or cancel an appointment' })
+  @ApiOperation({ summary: 'Confirm or cancel a pending appointment without financial effects' })
   updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateAppointmentStatusDto,
