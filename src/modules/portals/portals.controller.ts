@@ -1,9 +1,10 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RequestUser } from '../../common/types/request-user.type';
+import { ParentTransactionsQueryDto } from '../finance/dto/finance.dto';
 import { PortalsService } from './portals.service';
 
 @ApiTags('Role Portals')
@@ -69,5 +70,13 @@ export class PortalsController {
   async debt(@CurrentUser() user: RequestUser) {
     const state = await this.portals.parentState(user.id);
     return { debt: state.debt };
+  }
+
+  @Roles(Role.PARENT)
+  @Get('parent/my-transactions')
+  @ApiOperation({ summary: 'Parent Portal: My Family Ledger Transactions' })
+  @ApiResponse({ status: 200, description: 'Paginated family ledger entries in stable occurredAt+id order.' })
+  myTransactions(@Query() query: ParentTransactionsQueryDto, @CurrentUser() user: RequestUser) {
+    return this.portals.parentTransactions(user.id, query);
   }
 }

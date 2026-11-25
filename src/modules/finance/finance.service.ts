@@ -1,528 +1,671 @@
 import {
   BadRequestException,
-  ConflictException,
   ForbiddenException,
+  GoneException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
-import { NotificationType, Prisma, Role, TransactionDirection, TransactionType } from '@prisma/client';
-import { PrismaService } from '../../database/prisma.service';
-import { calculateFinancialState } from '../../common/utils/money.util';
-import { NotificationsService } from '../notifications/notifications.service';
-import { RecordChargeDto, RecordPaymentDto, RefundDto } from './dto/finance.dto';
+import {
+  NotificationType,
+  Prisma,
+  Role,
+  TransactionDirection,
+  TransactionType,
+  UserStatus,
+} from '@prisma/client';
+import { DomainErrorCode } from '../../common/errors/domain-codes';
+import { IdempotencyService } from '../../common/idempotency/idempotency.service';
+import { acquireCanonicalAdvisoryLocks, walletLockKey } from '../../common/idempotency/idempotency.util';
+import { DEFAULT_CENTER_TIMEZONE, parseQueryRangeBound } from '../../common/time/center-time.util';
 import { RequestUser } from '../../common/types/request-user.type';
+import { toSafeMoneyNumber, walletNetToFinancialState } from '../../common/utils/money.util';
+import { PrismaService } from '../../database/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { ParentTransactionsQueryDto, RecordPaymentDto, RefundDto, TopUpWalletDto } from './dto/finance.dto';
+import {
+  PAYMENT_SELECT,
+  ParentAccountDto,
+  PaymentDto,
+  TRANSACTION_SELECT,
+  presentPaymentDto,
+  presentTransactionDto,
+} from './presenters/finance.presenter';
 
-
-function buildDateRange(from?: string, to?: string) {
-  const result: { gte?: Date; lte?: Date } = {};
-  if (from) result.gte = new Date(from);
-  if (to) {
-    const toDate = new Date(to);
-    if (!to.includes('T')) {
-      toDate.setUTCHours(23, 59, 59, 999);
-    }
-    result.lte = toDate;
-  }
-  return Object.keys(result).length ? result : undefined;
+export interface TopUpResultDto {
+  payment: PaymentDto;
+  parentAccount: ParentAccountDto;
 }
 
 @Injectable()
 export class FinanceService {
+  private readonly idempotency: IdempotencyService;
+
   constructor(
     private readonly prisma: PrismaService,
-    private readonly notifications: NotificationsService,
-  ) {}
+    @Optional() private readonly notifications?: NotificationsService,
+    @Optional() idempotency?: IdempotencyService,
+  ) {
+    this.idempotency = idempotency ?? new IdempotencyService(prisma);
+  }
 
-  async recordPayment(dto: RecordPaymentDto, actorId: string) {
-    try {
-      const result = await this.runSerializable(async (tx) => {
+  private async authorizeFinancialAdmin(actor: RequestUser | string): Promise<string> {
+    if (typeof actor === 'string') return actor;
+    if (actor.role !== Role.SUPER_ADMIN && actor.role !== Role.ADMIN) {
+      throw new ForbiddenException({
+        code: DomainErrorCode.FORBIDDEN,
+        message: 'Ushbu moliya amali faqat markaz egasi (ADMIN / SUPER_ADMIN) uchun ruxsat etilgan',
+      });
+    }
+    const dbUser = await this.prisma.user.findUnique({
+      where: { id: actor.id },
+      select: { status: true, role: true },
+    });
+    if (!dbUser || dbUser.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException({
+        code: DomainErrorCode.UNAUTHORIZED,
+        message: 'Foydalanuvchi hisobi faol emas',
+      });
+    }
+    if (dbUser.role !== Role.SUPER_ADMIN && dbUser.role !== Role.ADMIN) {
+      throw new ForbiddenException({
+        code: DomainErrorCode.FORBIDDEN,
+        message: 'Ushbu moliya amali faqat markaz egasi uchun ruxsat etilgan',
+      });
+    }
+    return actor.id;
+  }
+
+  /**
+   * Race-free wallet balance mutation helper (caller must hold 1_wallet:<parentId> lock inside tx).
+   */
+  async applyWalletDeltaTx(
+    tx: Prisma.TransactionClient,
+    parentId: string,
+    deltaUZS: bigint,
+    transactionId: string,
+  ): Promise<ParentAccountDto> {
+    const existing = await tx.parentWallet.findUnique({
+      where: { parentId },
+      select: { id: true, netUZS: true },
+    });
+
+    let nextNet: bigint;
+    if (!existing) {
+      // Backfill prior legacy transactions (excluding the newly inserted transactionId) before applying delta
+      const baseState = await this.computeLedgerNetBigInt(tx, parentId, transactionId);
+      const created = await tx.parentWallet.upsert({
+        where: { parentId },
+        create: {
+          parentId,
+          netUZS: baseState + deltaUZS,
+          version: 0,
+          lastTransactionId: transactionId,
+        },
+        update: {
+          netUZS: { increment: deltaUZS },
+          version: { increment: 1 },
+          lastTransactionId: transactionId,
+        },
+        select: { netUZS: true },
+      });
+      nextNet = created.netUZS;
+    } else {
+      const updated = await tx.parentWallet.update({
+        where: { parentId },
+        data: {
+          netUZS: { increment: deltaUZS },
+          version: { increment: 1 },
+          lastTransactionId: transactionId,
+        },
+        select: { netUZS: true },
+      });
+      nextNet = updated.netUZS;
+    }
+
+    return {
+      parentId,
+      ...walletNetToFinancialState(nextNet),
+    };
+  }
+
+  async readParentAccount(
+    parentId: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<ParentAccountDto> {
+    const wallet = await db.parentWallet.findUnique({
+      where: { parentId },
+      select: { netUZS: true },
+    });
+    if (wallet) {
+      return {
+        parentId,
+        ...walletNetToFinancialState(wallet.netUZS),
+      };
+    }
+
+    const netBigInt = await this.computeLedgerNetBigInt(db, parentId);
+    return {
+      parentId,
+      ...walletNetToFinancialState(netBigInt),
+    };
+  }
+
+  async topUpWallet(dto: TopUpWalletDto | RecordPaymentDto, actor: RequestUser | string): Promise<TopUpResultDto> {
+    const actorId = await this.authorizeFinancialAdmin(actor);
+    const maybeChildId = 'childId' in dto && dto.childId ? dto.childId : null;
+    const normalizedNote = dto.note?.trim() ? dto.note.trim() : null;
+    const paidAt = dto.paidAt ? new Date(dto.paidAt) : new Date();
+    if (Number.isNaN(paidAt.getTime())) {
+      throw new BadRequestException({
+        code: DomainErrorCode.INVALID_DATE,
+        message: "To'lov sanasi noto'g'ri",
+      });
+    }
+    if (paidAt.getTime() > Date.now()) {
+      throw new BadRequestException({
+        code: DomainErrorCode.INVALID_DATE,
+        message: "To'lov sanasi kelajakda bo'lishi mumkin emas",
+      });
+    }
+
+    let postCommitNotification: { userId: string; payload: unknown } | null = null;
+
+    const { response, replayed } = await this.idempotency.execute<TopUpResultDto>({
+      scope: `user:${actorId}`,
+      operationType: 'TOP_UP',
+      clientKey: dto.idempotencyKey,
+      normalizedPayload: {
+        parentId: dto.parentId,
+        childId: maybeChildId,
+        amount: dto.amount,
+        method: dto.method,
+        note: normalizedNote,
+        paidAt: dto.paidAt ? paidAt.toISOString() : null,
+      },
+      authorize: async () => {
+        await this.authorizeFinancialAdmin(actor);
+      },
+      run: async (tx, idempotencyOperationId) => {
+        await acquireCanonicalAdvisoryLocks(tx, [walletLockKey(dto.parentId)]);
+
         const parent = await tx.parent.findUnique({
           where: { id: dto.parentId },
-          select: { id: true, userId: true },
+          select: { id: true, userId: true, user: { select: { status: true } } },
         });
-        if (!parent) throw new NotFoundException('Parent not found');
-
-        // Idempotency check
-        const duplicate = await tx.payment.findUnique({ where: { idempotencyKey: dto.idempotencyKey } });
-        if (duplicate) {
-          if (
-            duplicate.parentId !== parent.id ||
-            duplicate.childId !== dto.childId ||
-            duplicate.amount !== dto.amount ||
-            duplicate.method !== dto.method ||
-            (duplicate.note ?? null) !== (dto.note ?? null) ||
-            (dto.paidAt !== undefined && duplicate.paidAt.getTime() !== new Date(dto.paidAt).getTime())
-          ) {
-            throw new ConflictException('Idempotency key was already used for a different payment');
-          }
-          return { payment: duplicate, notif: null, parentUserId: null };
+        if (!parent) {
+          throw new NotFoundException({
+            code: DomainErrorCode.PARENT_NOT_FOUND,
+            message: 'Ota-ona profili topilmadi',
+          });
         }
-        // Verify parent-child relationship
-        const relation = await tx.childParent.findUnique({
-          where: { childId_parentId: { childId: dto.childId, parentId: parent.id } },
-          include: { parent: { select: { userId: true } } },
-        });
-        if (!relation) throw new BadRequestException('Parent must be related to the child');
 
-        const paidAt = dto.paidAt ? new Date(dto.paidAt) : new Date();
-        if (Number.isNaN(paidAt.getTime())) throw new BadRequestException('Invalid payment date');
-        if (paidAt.getTime() > Date.now()) throw new BadRequestException('Payment date cannot be in the future');
+        if (maybeChildId) {
+          const relation = await tx.childParent.findUnique({
+            where: { childId_parentId: { childId: maybeChildId, parentId: parent.id } },
+            select: { id: true },
+          });
+          if (!relation) {
+            throw new BadRequestException({
+              code: DomainErrorCode.VALIDATION_ERROR,
+              message: "Ko'rsatilgan bola ushbu ota-onaga bog'lanmagan",
+            });
+          }
+        }
 
         const payment = await tx.payment.create({
           data: {
             parentId: parent.id,
-            childId: dto.childId,
+            childId: maybeChildId,
             amount: dto.amount,
             method: dto.method,
-            note: dto.note,
+            note: normalizedNote,
             paidAt,
             idempotencyKey: dto.idempotencyKey,
           },
+          select: PAYMENT_SELECT,
         });
 
-        await tx.transaction.create({
+        const ledgerTx = await tx.transaction.create({
           data: {
             parentId: parent.id,
-            childId: dto.childId,
+            childId: maybeChildId,
             paymentId: payment.id,
             type: TransactionType.PAYMENT,
             direction: TransactionDirection.IN,
             amount: dto.amount,
-            description: `Manual ${dto.method.toLowerCase()} payment`,
+            description: normalizedNote
+              ? `Hisob to'ldirish (${dto.method}): ${normalizedNote}`
+              : `Hisob to'ldirish (${dto.method})`,
             idempotencyKey: `payment:${dto.idempotencyKey}`,
+            idempotencyOperationId,
+            occurredAt: paidAt,
+            actorUserId: actorId,
           },
         });
 
-        const notif = await this.notifications.create(
-          {
-            userId: relation.parent.userId,
-            type: NotificationType.PAYMENT,
-            title: 'Payment received',
-            message: `A payment of ${dto.amount.toLocaleString()} UZS was recorded.`,
-            relatedEntity: 'Payment',
-            relatedEntityId: payment.id,
-            dedupeKey: `payment-received:${payment.id}`,
-            allowSms: false,
-          },
+        const parentAccount = await this.applyWalletDeltaTx(
           tx,
+          parent.id,
+          BigInt(dto.amount),
+          ledgerTx.id,
         );
+
+        if (this.notifications) {
+          const notif = await this.notifications.create(
+            {
+              userId: parent.userId,
+              type: NotificationType.PAYMENT,
+              title: "Hisob to'ldirildi",
+              message: `Oilaviy hisobingizga ${dto.amount.toLocaleString()} UZS kirim qilindi.`,
+              relatedEntity: 'Payment',
+              relatedEntityId: payment.id,
+              dedupeKey: `payment-received:${payment.id}`,
+              allowSms: false,
+            },
+            tx,
+          );
+          if (notif) {
+            postCommitNotification = { userId: parent.userId, payload: notif };
+          }
+        }
 
         await tx.activityLog.create({
           data: {
             userId: actorId,
-            action: 'PAYMENT_RECORDED',
+            action: 'WALLET_TOP_UP',
             entity: 'Payment',
             entityId: payment.id,
-            description: `Recorded manual payment of ${dto.amount} UZS`,
+            description: `Topped up parent ${parent.id} wallet by ${dto.amount} UZS (${dto.method})`,
+            metadata: {
+              parentId: parent.id,
+              amount: dto.amount,
+              method: dto.method,
+              newBalance: parentAccount.balance,
+              newDebt: parentAccount.debt,
+            },
           },
         });
 
-        return { payment, notif, parentUserId: relation.parent.userId };
-      });
+        return {
+          response: {
+            payment: presentPaymentDto(payment, ledgerTx.id),
+            parentAccount,
+          },
+          resourceType: 'Payment',
+          resourceId: payment.id,
+        };
+      },
+    });
 
-      // Post-commit side-effect: Broadcast realtime event only after successful commit!
-      if (result.notif && result.parentUserId) {
-        this.notifications.emitRealtimeNotification(result.parentUserId, result.notif);
-      }
-      return result.payment;
-    } catch (error) {
-      if (this.isUnique(error)) {
-        const duplicate = await this.prisma.payment.findUnique({ where: { idempotencyKey: dto.idempotencyKey } });
-        const parent = await this.prisma.parent.findUnique({
-          where: { id: dto.parentId },
-          select: { id: true },
-        });
-        if (
-          duplicate &&
-          parent &&
-          duplicate.parentId === parent.id &&
-          duplicate.childId === dto.childId &&
-          duplicate.amount === dto.amount &&
-          duplicate.method === dto.method &&
-          (duplicate.note ?? null) === (dto.note ?? null) &&
-          (dto.paidAt === undefined || duplicate.paidAt.getTime() === new Date(dto.paidAt).getTime())
-        ) {
-          return duplicate;
-        }
-        throw new ConflictException('Duplicate payment request');
-      }
-      throw error;
+    if (!replayed && postCommitNotification && this.notifications) {
+      const notif = postCommitNotification as { userId: string; payload: unknown };
+      this.notifications.emitRealtimeNotification(notif.userId, notif.payload);
     }
+
+    return response;
   }
 
-  async refund(paymentId: string, dto: RefundDto, actorId: string) {
-    try {
-      const result = await this.runSerializable(async (tx) => {
-        const requestKey = `refund:${paymentId}:${dto.idempotencyKey}`;
-        const duplicate = await tx.transaction.findUnique({ where: { idempotencyKey: requestKey } });
-        if (duplicate) {
-          const expectedDescription = `Refund for payment ${paymentId}${dto.note ? `: ${dto.note}` : ''}`;
-          if (duplicate.amount !== dto.amount || duplicate.description !== expectedDescription) {
-            throw new ConflictException('Idempotency key was already used for a different refund');
-          }
-          return { refund: duplicate, notif: null, parentUserId: null };
+  retireLegacyCharge(): never {
+    throw new GoneException({
+      code: DomainErrorCode.LEGACY_CHARGES_RETIRED,
+      message:
+        "To'g'ridan-to'g'ri sarf yozish (POST /charges) bekor qilingan. Sarf faqat POST /appointments/:id/attendance orqali yoziladi",
+    });
+  }
+
+  async refund(paymentId: string, dto: RefundDto, actor: RequestUser | string) {
+    const actorId = await this.authorizeFinancialAdmin(actor);
+    const normalizedNote = dto.note?.trim() ? dto.note.trim() : null;
+    const now = new Date();
+    let postCommitNotification: { userId: string; payload: unknown } | null = null;
+
+    const { response, replayed } = await this.idempotency.execute({
+      scope: `user:${actorId}`,
+      operationType: 'PAYMENT_REFUND',
+      clientKey: dto.idempotencyKey,
+      normalizedPayload: {
+        paymentId,
+        amount: dto.amount,
+        note: normalizedNote,
+      },
+      authorize: async () => {
+        await this.authorizeFinancialAdmin(actor);
+      },
+      run: async (tx, idempotencyOperationId) => {
+        const paymentRef = await tx.payment.findUnique({
+          where: { id: paymentId },
+          select: { id: true, parentId: true, childId: true, amount: true, parent: { select: { userId: true } } },
+        });
+        if (!paymentRef) {
+          throw new NotFoundException({
+            code: DomainErrorCode.PAYMENT_NOT_FOUND,
+            message: "To'lov topilmadi",
+          });
         }
 
-        const payment = await tx.payment.findUnique({
-          where: { id: paymentId },
-          include: { parent: { select: { userId: true } } },
-        });
-        if (!payment) throw new NotFoundException('Payment not found');
+        await acquireCanonicalAdvisoryLocks(tx, [walletLockKey(paymentRef.parentId)]);
 
-        // Check cumulative refunds don't exceed original amount (linked by paymentId with fallback)
-        const aggregate = await tx.transaction.aggregate({
+        // Re-check cumulative refund sum under wallet lock
+        const agg = await tx.transaction.aggregate({
           where: {
             type: TransactionType.REFUND,
             OR: [
-              { paymentId: payment.id },
-              { description: { startsWith: `Refund for payment ${payment.id}` } },
+              { paymentId: paymentRef.id },
+              { description: { startsWith: `Refund for payment ${paymentRef.id}` } },
             ],
           },
           _sum: { amount: true },
         });
-        const alreadyRefunded = aggregate._sum.amount ?? 0;
-        if (dto.amount + alreadyRefunded > payment.amount) {
-          throw new BadRequestException('Refund exceeds original payment amount');
+        const alreadyRefunded = agg._sum.amount ?? 0;
+        if (alreadyRefunded + dto.amount > paymentRef.amount) {
+          throw new BadRequestException({
+            code: DomainErrorCode.REFUND_LIMIT_EXCEEDED,
+            message: "Qaytariladigan summa asl to'lov summasidan oshib ketdi",
+          });
         }
 
-        const refund = await tx.transaction.create({
+        const refundTx = await tx.transaction.create({
           data: {
-            parentId: payment.parentId,
-            childId: payment.childId,
-            paymentId: payment.id,
+            parentId: paymentRef.parentId,
+            childId: paymentRef.childId,
+            paymentId: paymentRef.id,
             type: TransactionType.REFUND,
             direction: TransactionDirection.OUT,
             amount: dto.amount,
-            description: `Refund for payment ${payment.id}${dto.note ? `: ${dto.note}` : ''}`,
-            idempotencyKey: requestKey,
+            description: `Refund for payment ${paymentRef.id}${normalizedNote ? `: ${normalizedNote}` : ''}`,
+            idempotencyKey: `refund:${paymentRef.id}:${dto.idempotencyKey}`,
+            idempotencyOperationId,
+            occurredAt: now,
+            actorUserId: actorId,
           },
+          select: TRANSACTION_SELECT,
         });
 
-        const notif = await this.notifications.create(
-          {
-            userId: payment.parent.userId,
-            type: NotificationType.PAYMENT,
-            title: 'Payment refund recorded',
-            message: `A refund of ${dto.amount.toLocaleString()} UZS was recorded.`,
-            relatedEntity: 'Transaction',
-            relatedEntityId: refund.id,
-            dedupeKey: `refund:${refund.id}`,
-            allowSms: false,
-          },
+        const parentAccount = await this.applyWalletDeltaTx(
           tx,
+          paymentRef.parentId,
+          -BigInt(dto.amount),
+          refundTx.id,
         );
+
+        if (this.notifications) {
+          const notif = await this.notifications.create(
+            {
+              userId: paymentRef.parent.userId,
+              type: NotificationType.PAYMENT,
+              title: "To'lov qaytarildi",
+              message: `${dto.amount.toLocaleString()} UZS miqdorida qaytarish (refund) amalga oshirildi.`,
+              relatedEntity: 'Transaction',
+              relatedEntityId: refundTx.id,
+              dedupeKey: `refund:${refundTx.id}`,
+              allowSms: false,
+            },
+            tx,
+          );
+          if (notif) {
+            postCommitNotification = { userId: paymentRef.parent.userId, payload: notif };
+          }
+        }
 
         await tx.activityLog.create({
           data: {
             userId: actorId,
             action: 'PAYMENT_REFUNDED',
             entity: 'Transaction',
-            entityId: refund.id,
-            description: `Refunded ${dto.amount} UZS`,
+            entityId: refundTx.id,
+            description: `Refunded ${dto.amount} UZS for payment ${paymentRef.id}`,
+            metadata: {
+              paymentId: paymentRef.id,
+              parentId: paymentRef.parentId,
+              amount: dto.amount,
+              newBalance: parentAccount.balance,
+              newDebt: parentAccount.debt,
+            },
           },
         });
 
-        return { refund, notif, parentUserId: payment.parent.userId };
-      });
-
-      // Post-commit side-effect: Broadcast realtime event only after successful commit!
-      if (result.notif && result.parentUserId) {
-        this.notifications.emitRealtimeNotification(result.parentUserId, result.notif);
-      }
-      return result.refund;
-    } catch (error) {
-      if (this.isUnique(error)) {
-        const requestKey = `refund:${paymentId}:${dto.idempotencyKey}`;
-        const duplicate = await this.prisma.transaction.findUnique({ where: { idempotencyKey: requestKey } });
-        const expectedDescription = `Refund for payment ${paymentId}${dto.note ? `: ${dto.note}` : ''}`;
-        if (
-          duplicate &&
-          duplicate.amount === dto.amount &&
-          duplicate.description === expectedDescription
-        ) {
-          return duplicate;
-        }
-        throw new ConflictException('Duplicate refund request');
-      }
-      throw error;
-    }
-  }
-
-  async recordCharge(dto: RecordChargeDto, actorId: string) {
-    try {
-      const result = await this.runSerializable(async (tx) => {
-      const requestKey = `charge:${dto.idempotencyKey}`;
-      const parent = await tx.parent.findUnique({
-        where: { id: dto.parentId },
-        include: { user: { select: { id: true, fullName: true } } },
-      });
-      if (!parent) throw new NotFoundException('Parent not found');
-
-      const duplicate = await tx.transaction.findUnique({ where: { idempotencyKey: requestKey } });
-      if (duplicate) {
-        if (
-          duplicate.parentId !== parent.id ||
-          duplicate.childId !== (dto.childId ?? null) ||
-          duplicate.appointmentId !== (dto.appointmentId ?? null) ||
-          duplicate.amount !== dto.amount ||
-          duplicate.description !== dto.description
-        ) {
-          throw new ConflictException('Idempotency key was already used for a different charge');
-        }
-        const rows = await tx.transaction.findMany({
-          where: { parentId: duplicate.parentId },
-          select: { amount: true, direction: true, type: true, parentId: true },
-        });
         return {
-          chargeTx: duplicate,
-          notif: null,
-          parentUserId: null,
-          finState: calculateFinancialState(rows, duplicate.parentId ?? ''),
-        };
-      }
-
-      if (dto.childId) {
-        const relation = await tx.childParent.findUnique({
-          where: { childId_parentId: { childId: dto.childId, parentId: parent.id } },
-        });
-        if (!relation) throw new BadRequestException('Child is not related to parent');
-      }
-
-      if (dto.appointmentId) {
-        if (!dto.childId) throw new BadRequestException('childId is required when appointmentId is provided');
-        const appointment = await tx.appointment.findUnique({
-          where: { id: dto.appointmentId },
-          include: { service: { select: { price: true } } },
-        });
-        if (!appointment) throw new NotFoundException('Appointment not found');
-        if (appointment.parentId !== parent.id || appointment.childId !== dto.childId) {
-          throw new BadRequestException('Appointment does not belong to the supplied parent and child');
-        }
-        if (appointment.status !== 'COMPLETED') {
-          throw new BadRequestException('Only a completed appointment can be charged');
-        }
-        if (appointment.service.price !== dto.amount) {
-          throw new BadRequestException('Charge amount must match the appointment service price');
-        }
-      }
-
-      // Record charge transaction
-      const chargeTx = await tx.transaction.create({
-        data: {
-          parentId: parent.id,
-          childId: dto.childId,
-          appointmentId: dto.appointmentId,
-          type: TransactionType.SESSION_CHARGE,
-          direction: TransactionDirection.OUT,
-          amount: dto.amount,
-          description: dto.description,
-          idempotencyKey: requestKey,
-        },
-      });
-
-      // Calculate net state of parent inside transaction
-      const rows = await tx.transaction.findMany({
-        where: { parentId: parent.id },
-        select: { amount: true, direction: true, type: true, parentId: true },
-      });
-      const finState = calculateFinancialState(rows, parent.id);
-
-      let notif = null;
-      if (finState.debt > 0) {
-        // Balans tugadi, qarzdorlik yozildi -> DEBT bildirishnomasi
-        notif = await this.notifications.create(
-          {
-            userId: parent.userId,
-            type: NotificationType.DEBT,
-            title: 'Qarzdorlik haqida ogohlantirish',
-            message: `Muolaja narxi hisoblandi (${dto.amount.toLocaleString()} UZS). Balansingizda mablag' tugadi, joriy qarzdorlik: ${finState.debt.toLocaleString()} UZS. Iltimos, hisobingizni to'ldiring.`,
-            relatedEntity: 'Transaction',
-            relatedEntityId: chargeTx.id,
-            dedupeKey: `debt-alert:${chargeTx.id}`,
-            allowSms: false,
+          response: {
+            ...presentTransactionDto(refundTx),
+            parentAccount,
           },
-          tx,
-        );
-      }
+          resourceType: 'Transaction',
+          resourceId: refundTx.id,
+        };
+      },
+    });
 
-      await tx.activityLog.create({
-        data: {
-          userId: actorId,
-          action: 'CHARGE_RECORDED',
-          entity: 'Transaction',
-          entityId: chargeTx.id,
-          description: `Recorded service charge of ${dto.amount} UZS for parent ${parent.user.fullName}`,
-        },
-      });
-
-      return { chargeTx, notif, parentUserId: parent.userId, finState };
-      });
-
-    // Post-commit side-effect: Broadcast realtime event only after successful commit!
-      if (result.notif && result.parentUserId) {
-        this.notifications.emitRealtimeNotification(result.parentUserId, result.notif);
-      }
-
-      return {
-        transaction: result.chargeTx,
-        balance: result.finState.balance,
-        debt: result.finState.debt,
-      };
-    } catch (error) {
-      if (this.isUnique(error)) {
-        const requestKey = `charge:${dto.idempotencyKey}`;
-        const [duplicate, parent] = await Promise.all([
-          this.prisma.transaction.findUnique({ where: { idempotencyKey: requestKey } }),
-          this.prisma.parent.findUnique({
-            where: { id: dto.parentId },
-            select: { id: true },
-          }),
-        ]);
-        if (
-          duplicate &&
-          parent &&
-          duplicate.parentId === parent.id &&
-          duplicate.childId === (dto.childId ?? null) &&
-          duplicate.appointmentId === (dto.appointmentId ?? null) &&
-          duplicate.amount === dto.amount &&
-          duplicate.description === dto.description
-        ) {
-          const state = await this.stateForParent(parent.id);
-          return { transaction: duplicate, balance: state.balance, debt: state.debt };
-        }
-        throw new ConflictException('Duplicate charge request');
-      }
-      throw error;
+    if (!replayed && postCommitNotification && this.notifications) {
+      const notif = postCommitNotification as { userId: string; payload: unknown };
+      this.notifications.emitRealtimeNotification(notif.userId, notif.payload);
     }
+
+    return response;
   }
 
   async paymentById(id: string) {
     const payment = await this.prisma.payment.findUnique({
       where: { id },
-      include: {
-        parent: { include: { user: { select: { fullName: true, phone: true } } } },
-        child: { select: { id: true, firstName: true, lastName: true } },
-      },
+      select: PAYMENT_SELECT,
     });
-    if (!payment) throw new NotFoundException('Payment not found');
-    return this.presentPayment(payment);
+    if (!payment) {
+      throw new NotFoundException({
+        code: DomainErrorCode.PAYMENT_NOT_FOUND,
+        message: "To'lov topilmadi",
+      });
+    }
+    return presentPaymentDto(payment);
   }
 
   async transactionById(id: string) {
     const tx = await this.prisma.transaction.findUnique({
       where: { id },
-      include: {
-        parent: { include: { user: { select: { fullName: true } } } },
-        child: { select: { firstName: true, lastName: true } },
-      },
+      select: TRANSACTION_SELECT,
     });
-    if (!tx) throw new NotFoundException('Transaction not found');
-    return tx;
+    if (!tx) {
+      throw new NotFoundException({
+        code: DomainErrorCode.NOT_FOUND,
+        message: 'Tranzaksiya topilmadi',
+      });
+    }
+    return presentTransactionDto(tx);
   }
 
   async payments(parentId?: string, childId?: string, page = 1, limit = 50, from?: string, to?: string) {
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const paidAtRange = await this.buildInstantRange(from, to);
     const where: Prisma.PaymentWhereInput = {
       parentId,
       childId,
-      ...(from || to ? { paidAt: buildDateRange(from, to) } : {}),
+      ...(paidAtRange ? { paidAt: paidAtRange } : {}),
     };
     const [items, total] = await this.prisma.$transaction([
       this.prisma.payment.findMany({
         where,
-        include: {
-          parent: { include: { user: { select: { fullName: true, phone: true } } } },
-          child: { select: { id: true, firstName: true, lastName: true } },
-        },
-        orderBy: { paidAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
+        select: PAYMENT_SELECT,
+        orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * safeLimit,
+        take: safeLimit,
       }),
       this.prisma.payment.count({ where }),
     ]);
-    return { items: items.map((item) => this.presentPayment(item)), meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+    return {
+      items: items.map((item) => presentPaymentDto(item)),
+      meta: { page, limit: safeLimit, total, totalPages: Math.ceil(total / safeLimit) },
+    };
   }
 
   async transactions(parentId?: string, childId?: string, page = 1, limit = 50, from?: string, to?: string) {
-    const where: Prisma.TransactionWhereInput = {
-      parentId,
-      childId,
-      ...(from || to ? { createdAt: buildDateRange(from, to) } : {}),
-    };
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const dateWhere = await this.buildTransactionDateFilter(from, to);
+    const andFilters: Prisma.TransactionWhereInput[] = [];
+    if (parentId) andFilters.push({ parentId });
+    if (childId) andFilters.push({ childId });
+    if (dateWhere) andFilters.push(dateWhere);
+    const where: Prisma.TransactionWhereInput = andFilters.length ? { AND: andFilters } : {};
+
     const [items, total] = await this.prisma.$transaction([
       this.prisma.transaction.findMany({
         where,
-        include: {
-          parent: { include: { user: { select: { fullName: true } } } },
-          child: { select: { firstName: true, lastName: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
+        select: TRANSACTION_SELECT,
+        orderBy: [{ occurredAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * safeLimit,
+        take: safeLimit,
       }),
       this.prisma.transaction.count({ where }),
     ]);
-    return { items, meta: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+    return {
+      items: items.map((row) => presentTransactionDto(row)),
+      meta: { page, limit: safeLimit, total, totalPages: Math.ceil(total / safeLimit) },
+    };
   }
 
-  async stateForParent(parentId: string) {
-    const parent = await this.prisma.parent.findUnique({ where: { id: parentId }, select: { id: true } });
-    if (!parent) throw new NotFoundException('Parent not found');
-    const rows = await this.prisma.transaction.findMany({
-      where: { parentId },
-      select: { amount: true, direction: true, type: true, parentId: true },
+  async parentMyTransactions(userId: string, query: ParentTransactionsQueryDto) {
+    const parent = await this.prisma.parent.findUnique({
+      where: { userId },
+      select: { id: true },
     });
-    return calculateFinancialState(rows, parentId);
+    if (!parent) {
+      throw new NotFoundException({
+        code: DomainErrorCode.PARENT_NOT_FOUND,
+        message: 'Ota-ona profili topilmadi',
+      });
+    }
+
+    const safeLimit = Math.min(100, Math.max(1, query.limit));
+    const dateWhere = await this.buildTransactionDateFilter(query.from, query.to);
+    const where: Prisma.TransactionWhereInput = dateWhere
+      ? { AND: [{ parentId: parent.id }, dateWhere] }
+      : { parentId: parent.id };
+
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.transaction.findMany({
+        where,
+        select: TRANSACTION_SELECT,
+        orderBy: [{ occurredAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
+        skip: (query.page - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.transaction.count({ where }),
+    ]);
+
+    return {
+      items: items.map((row) => presentTransactionDto(row)),
+      meta: {
+        page: query.page,
+        limit: safeLimit,
+        total,
+        totalPages: Math.ceil(total / safeLimit),
+      },
+    };
+  }
+
+  async stateForParent(parentId: string): Promise<ParentAccountDto> {
+    const parent = await this.prisma.parent.findUnique({
+      where: { id: parentId },
+      select: { id: true },
+    });
+    if (!parent) {
+      throw new NotFoundException({
+        code: DomainErrorCode.PARENT_NOT_FOUND,
+        message: 'Ota-ona profili topilmadi',
+      });
+    }
+    return this.readParentAccount(parentId);
   }
 
   async allDebtors() {
-    const grouped = await this.prisma.transaction.groupBy({
-      by: ['parentId', 'childId', 'direction'],
-      where: { type: { not: TransactionType.EXPENSE }, parentId: { not: null } },
-      _sum: { amount: true },
-      orderBy: { parentId: 'asc' },
-    });
-    const netByParent = new Map<string, number>();
-    const netByChild = new Map<string, number>();
-    for (const row of grouped) {
-      if (!row.parentId) continue;
-      const amount = row._sum?.amount ?? 0;
-      const current = netByParent.get(row.parentId) ?? 0;
-      const delta = row.direction === TransactionDirection.IN ? amount : -amount;
-      netByParent.set(row.parentId, current + delta);
-      if (row.childId) {
-        const childKey = `${row.parentId}:${row.childId}`;
-        netByChild.set(childKey, (netByChild.get(childKey) ?? 0) + delta);
-      }
+    const [wallets, legacyGrouped] = await Promise.all([
+      this.prisma.parentWallet.findMany({
+        select: { parentId: true, netUZS: true },
+      }),
+      this.prisma.transaction.groupBy({
+        by: ['parentId', 'direction'],
+        where: { type: { not: TransactionType.EXPENSE }, parentId: { not: null } },
+        _sum: { amount: true },
+        orderBy: { parentId: 'asc' },
+      }),
+    ]);
+
+    const walletParentIds = new Set(wallets.map((w) => w.parentId));
+    const netByParent = new Map<string, bigint>();
+
+    for (const wallet of wallets) {
+      netByParent.set(wallet.parentId, wallet.netUZS);
     }
-    const debtorIds = Array.from(netByParent.entries())
-      .filter(([, net]) => net < 0)
-      .map(([parentId, net]) => ({ parentId, debt: -net }))
+
+    for (const row of legacyGrouped) {
+      if (!row.parentId || walletParentIds.has(row.parentId)) continue;
+      const amount = BigInt(row._sum?.amount ?? 0);
+      const current = netByParent.get(row.parentId) ?? 0n;
+      netByParent.set(
+        row.parentId,
+        current + (row.direction === TransactionDirection.IN ? amount : -amount),
+      );
+    }
+
+    const debtorRows = Array.from(netByParent.entries())
+      .filter(([, net]) => net < 0n)
+      .map(([parentId, net]) => ({
+        parentId,
+        debt: toSafeMoneyNumber(-net, 'debt'),
+        balance: 0,
+        net: toSafeMoneyNumber(net, 'net'),
+      }))
       .sort((a, b) => b.debt - a.debt);
 
-    // Enrich with parent user info
+    if (debtorRows.length === 0) return [];
+
     const parents = await this.prisma.parent.findMany({
-      where: { id: { in: debtorIds.map((d) => d.parentId) } },
-      include: {
+      where: { id: { in: debtorRows.map((d) => d.parentId) } },
+      select: {
+        id: true,
         user: { select: { fullName: true, phone: true } },
-        children: { include: { child: { select: { id: true, firstName: true, lastName: true } } } },
+        children: {
+          select: {
+            child: { select: { id: true, firstName: true, lastName: true } },
+          },
+        },
       },
     });
     const parentMap = new Map(parents.map((p) => [p.id, p]));
-    return debtorIds.map((d) => {
+
+    return debtorRows.map((d) => {
       const parent = parentMap.get(d.parentId);
-      const children = (parent?.children ?? []).map(({ child }) => {
-        const net = netByChild.get(`${d.parentId}:${child.id}`) ?? 0;
-        return { ...child, fullName: `${child.firstName} ${child.lastName}`.trim(), debt: Math.max(0, -net) };
-      });
-      return { ...d, parent, children };
+      const children = (parent?.children ?? []).map(({ child }) => ({
+        id: child.id,
+        firstName: child.firstName,
+        lastName: child.lastName,
+        fullName: `${child.firstName} ${child.lastName}`.trim(),
+      }));
+      return {
+        parentId: d.parentId,
+        debt: d.debt,
+        balance: d.balance,
+        net: d.net,
+        parent: parent
+          ? {
+              id: parent.id,
+              fullName: parent.user.fullName,
+              phone: parent.user.phone,
+            }
+          : null,
+        children,
+      };
     });
   }
 
-  async parentBalance(parentId: string, user: RequestUser) {
+  async parentBalance(parentId: string, user: RequestUser): Promise<ParentAccountDto> {
     this.assertFinancialRole(user);
     if (user.role === Role.PARENT) {
       const parent = await this.prisma.parent.findUnique({ where: { userId: user.id }, select: { id: true } });
-      if (!parent || parent.id !== parentId) throw new ForbiddenException('Access denied');
+      if (!parent || parent.id !== parentId) {
+        throw new ForbiddenException({
+          code: DomainErrorCode.FORBIDDEN,
+          message: 'Boshqa oilaning hisobini ko‘rishga ruxsat yo‘q',
+        });
+      }
     }
     return this.stateForParent(parentId);
   }
@@ -531,97 +674,144 @@ export class FinanceService {
     this.assertFinancialRole(user);
     if (user.role === Role.PARENT) {
       const parent = await this.prisma.parent.findUnique({ where: { userId: user.id }, select: { id: true } });
-      if (!parent || parent.id !== parentId) throw new ForbiddenException('Access denied');
+      if (!parent || parent.id !== parentId) {
+        throw new ForbiddenException({
+          code: DomainErrorCode.FORBIDDEN,
+          message: 'Boshqa oilaning moliyaviy xulosasini ko‘rishga ruxsat yo‘q',
+        });
+      }
     }
     const [state, recentPayments, recentTransactions] = await Promise.all([
       this.stateForParent(parentId),
       this.prisma.payment.findMany({
         where: { parentId },
-        orderBy: { paidAt: 'desc' },
+        select: PAYMENT_SELECT,
+        orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
         take: 10,
       }),
       this.prisma.transaction.findMany({
         where: { parentId },
-        orderBy: { createdAt: 'desc' },
+        select: TRANSACTION_SELECT,
+        orderBy: [{ occurredAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
         take: 20,
       }),
     ]);
-    return { ...state, recentPayments, recentTransactions };
+    return {
+      ...state,
+      recentPayments: recentPayments.map((p) => presentPaymentDto(p)),
+      recentTransactions: recentTransactions.map((t) => presentTransactionDto(t)),
+    };
   }
 
-  async stateForChild(childId: string, user: RequestUser) {
+  async stateForChild(childId: string, user: RequestUser): Promise<ParentAccountDto[]> {
     this.assertFinancialRole(user);
     if (user.role === Role.PARENT) {
       const parentProfile = await this.prisma.parent.findUnique({ where: { userId: user.id }, select: { id: true } });
-      if (!parentProfile) throw new ForbiddenException('Parent profile not found');
+      if (!parentProfile) {
+        throw new ForbiddenException({
+          code: DomainErrorCode.FORBIDDEN,
+          message: 'Ota-ona profili topilmadi',
+        });
+      }
       const relation = await this.prisma.childParent.findUnique({
         where: { childId_parentId: { childId, parentId: parentProfile.id } },
         select: { id: true },
       });
-      if (!relation) throw new ForbiddenException('Access denied');
-    }
-    const child = await this.prisma.child.findUnique({ where: { id: childId }, select: { id: true } });
-    if (!child) throw new NotFoundException('Child not found');
-    const relations = await this.prisma.childParent.findMany({ where: { childId }, select: { parentId: true } });
-    const values = await Promise.all(relations.map(async ({ parentId }) => {
-      const rows = await this.prisma.transaction.findMany({
-        where: { parentId, childId },
-        select: { amount: true, direction: true, type: true, parentId: true },
-      });
-      return { parentId, ...calculateFinancialState(rows, parentId) };
-    }));
-    return values;
-  }
-
-
-  private isUnique(error: unknown): boolean {
-    return (
-      typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
-    );
-  }
-
-  private isSerializationConflict(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2034';
-  }
-
-  private async runSerializable<T>(operation: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-    const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      try {
-        return await this.prisma.$transaction(operation, {
-          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      if (!relation) {
+        throw new ForbiddenException({
+          code: DomainErrorCode.FORBIDDEN,
+          message: "Boshqa oilaning bolasi hisobiga kirish taqiqlangan",
         });
-      } catch (error) {
-        if (!this.isSerializationConflict(error) || attempt === maxAttempts) throw error;
       }
+      return [await this.readParentAccount(parentProfile.id)];
     }
-    throw new Error('Serializable transaction retry exhausted');
+
+    const child = await this.prisma.child.findUnique({ where: { id: childId }, select: { id: true } });
+    if (!child) {
+      throw new NotFoundException({
+        code: DomainErrorCode.CHILD_NOT_FOUND,
+        message: 'Bola topilmadi',
+      });
+    }
+    const relations = await this.prisma.childParent.findMany({
+      where: { childId },
+      orderBy: { isPrimary: 'desc' },
+      select: { parentId: true },
+    });
+    return Promise.all(relations.map(({ parentId }) => this.readParentAccount(parentId)));
+  }
+
+  private async computeLedgerNetBigInt(
+    db: Prisma.TransactionClient,
+    parentId: string,
+    excludeTransactionId?: string,
+  ): Promise<bigint> {
+    const grouped = await db.transaction.groupBy({
+      by: ['direction'],
+      where: {
+        parentId,
+        ...(excludeTransactionId ? { id: { not: excludeTransactionId } } : {}),
+        type: { not: TransactionType.EXPENSE },
+      },
+      _sum: { amount: true },
+    });
+    let net = 0n;
+    for (const row of grouped) {
+      const sum = BigInt(row._sum?.amount ?? 0);
+      net += row.direction === TransactionDirection.IN ? sum : -sum;
+    }
+    return net;
+  }
+
+  private async resolveTimeZone(): Promise<string> {
+    const settings = await this.prisma.centerSettings.findFirst({
+      orderBy: { createdAt: 'asc' },
+      select: { timezone: true },
+    });
+    return settings?.timezone ?? DEFAULT_CENTER_TIMEZONE;
+  }
+
+  private async buildInstantRange(
+    from?: string,
+    to?: string,
+  ): Promise<Prisma.DateTimeFilter | undefined> {
+    if (!from && !to) return undefined;
+    const tz = await this.resolveTimeZone();
+    const fromBound = from ? parseQueryRangeBound(from, 'from', tz) : undefined;
+    const toBound = to ? parseQueryRangeBound(to, 'to', tz) : undefined;
+    if (fromBound && toBound && fromBound.utcInstant > toBound.utcInstant) {
+      throw new BadRequestException({
+        code: DomainErrorCode.INVALID_DATE_RANGE,
+        message: "Boshlanish sanasi tugash sanasidan katta bo'lmasligi kerak",
+      });
+    }
+    return {
+      ...(fromBound ? { gte: fromBound.utcInstant } : {}),
+      ...(toBound ? { lte: toBound.utcInstant } : {}),
+    };
+  }
+
+  private async buildTransactionDateFilter(
+    from?: string,
+    to?: string,
+  ): Promise<Prisma.TransactionWhereInput | undefined> {
+    const range = await this.buildInstantRange(from, to);
+    if (!range) return undefined;
+    return {
+      OR: [
+        { occurredAt: range },
+        { AND: [{ occurredAt: null }, { createdAt: range }] },
+      ],
+    };
   }
 
   private assertFinancialRole(user: RequestUser): void {
     const allowedRoles: Role[] = [Role.SUPER_ADMIN, Role.ADMIN, Role.PARENT];
     if (!allowedRoles.includes(user.role)) {
-      throw new ForbiddenException('Financial data is restricted to administrators and the owning parent');
+      throw new ForbiddenException({
+        code: DomainErrorCode.FORBIDDEN,
+        message: "Moliyaviy ma'lumotlar faqat markaz egasi va tegishli ota-ona uchun ochiq",
+      });
     }
-  }
-
-  private presentPayment<T extends {
-    parent: { id: string; user: { fullName: string; phone: string } };
-    child: { id: string; firstName: string; lastName: string } | null;
-  }>(payment: T) {
-    return {
-      ...payment,
-      payer: {
-        id: payment.parent.id,
-        fullName: payment.parent.user.fullName,
-        phone: payment.parent.user.phone,
-      },
-      child: payment.child
-        ? {
-            ...payment.child,
-            fullName: `${payment.child.firstName} ${payment.child.lastName}`.trim(),
-          }
-        : null,
-    };
   }
 }

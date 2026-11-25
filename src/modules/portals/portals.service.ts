@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { presentLinkedChild } from '../../common/presenters/child.presenter';
 import { PrismaService } from '../../database/prisma.service';
+import { ParentTransactionsQueryDto } from '../finance/dto/finance.dto';
 import { FinanceService } from '../finance/finance.service';
 @Injectable()
 export class PortalsService {
@@ -26,6 +27,9 @@ export class PortalsService {
   parentProgress(userId: string) { return this.prisma.progressEntry.findMany({ where: { child: { parents: { some: { parent: { userId } } } } }, include: { child: true, specialist: { include: { user: { select: { fullName: true } } } }, createdBy: { select: { id: true, fullName: true, role: true } } }, orderBy: { occurredAt: 'desc' } }); }
   async parentPayments(userId: string) { return this.prisma.payment.findMany({ where: { parent: { userId } }, orderBy: { paidAt: 'desc' } }); }
   async parentState(userId: string) { return this.finance.stateForParent(await this.parentId(userId)); }
+  parentTransactions(userId: string, query: ParentTransactionsQueryDto) {
+    return this.finance.parentMyTransactions(userId, query);
+  }
   async specialistChildren(userId: string) {
     const id = await this.specialistId(userId);
     return this.prisma.child.findMany({
