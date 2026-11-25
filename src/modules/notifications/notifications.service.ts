@@ -156,11 +156,16 @@ export class NotificationsService {
     });
   }
 
-  private presentNotification<T extends { userId: string }>(
+  private presentNotification<T extends { userId: string; type?: NotificationType }>(
     notification: T,
   ): T & { recipientUserId: string } {
+    const type =
+      notification.type === NotificationType.ANNOUNCEMENT
+        ? NotificationType.SYSTEM
+        : notification.type;
     return {
       ...notification,
+      ...(type !== undefined ? { type } : {}),
       recipientUserId: notification.userId,
     };
   }

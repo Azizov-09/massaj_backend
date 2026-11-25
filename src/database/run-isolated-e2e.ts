@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import Redis from 'ioredis';
 import { PrismaClient } from '@prisma/client';
+import { assertIsolatedBullMqRedisDb } from '../infrastructure/redis/redis-config.util';
 
 function loadLocalEnv(): void {
   const content = readFileSync('.env', 'utf8');
@@ -54,6 +55,7 @@ async function main(): Promise<void> {
   testDatabaseUrl.searchParams.set('schema', schema);
   const testRedisUrl = new URL(redisUrl.toString());
   testRedisUrl.pathname = '/15';
+  const expectedTestRedis = assertIsolatedBullMqRedisDb(testRedisUrl.toString(), 15);
 
   const admin = new PrismaClient({ datasourceUrl: adminDatabaseUrl.toString() });
   const redis = new Redis(testRedisUrl.toString(), { lazyConnect: true, maxRetriesPerRequest: 1 });
@@ -85,6 +87,7 @@ async function main(): Promise<void> {
       ),
       PRISMA_ENGINES_CHECKSUM_IGNORE_MISSING: '1',
     };
+    assertIsolatedBullMqRedisDb(env.REDIS_URL, expectedTestRedis.db);
     runNode(join(process.cwd(), 'node_modules', 'prisma', 'build', 'index.js'), ['migrate', 'deploy'], env);
     runNode(join(process.cwd(), 'node_modules', 'ts-node', 'dist', 'bin.js'), ['prisma/seed.ts'], env);
     runNode(join(process.cwd(), 'node_modules', 'ts-node', 'dist', 'bin.js'), ['prisma/seed.ts'], env);

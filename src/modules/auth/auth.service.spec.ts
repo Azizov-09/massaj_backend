@@ -361,4 +361,36 @@ describe('AuthService canonical identity & self-profile', () => {
     );
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
+
+  it('executes phone/name self-profile update inside prisma.$transaction and logs audit entry', async () => {
+    const existingSpecialist = {
+      id: 'spec-user-1',
+      fullName: 'Dr. Ali',
+      phone: '+998901112233',
+      role: Role.SPECIALIST,
+      status: UserStatus.ACTIVE,
+      specialist: { id: 'spec-1', status: 'ACTIVE' },
+      parent: null,
+    };
+    repository.findUserById.mockResolvedValue(existingSpecialist);
+    prisma.user.update.mockResolvedValue({
+      ...existingSpecialist,
+      phone: '+998909998877',
+    });
+
+    const result = await service.updateMe('spec-user-1', { phone: '+998909998877' });
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.activityLog.create).toHaveBeenCalledWith({
+      data: {
+        userId: 'spec-user-1',
+        action: 'SELF_PROFILE_UPDATED',
+        entity: 'User',
+        entityId: 'spec-user-1',
+        description: 'Updated own user profile',
+      },
+    });
+    expect(result.phone).toBe('+998909998877');
+    expect(result.specialistId).toBe('spec-1');
+  });
 });

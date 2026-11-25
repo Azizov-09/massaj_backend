@@ -9,6 +9,7 @@ import { HttpSmsProvider } from './sms/http-sms.provider';
 import { OutboxProcessor } from './outbox/outbox.processor';
 import { OutboxService } from './outbox/outbox.service';
 import { RealtimeGateway } from './realtime/realtime.gateway';
+import { parseRedisConnectionOptions } from './redis/redis-config.util';
 
 @Module({
   imports: [
@@ -23,18 +24,11 @@ import { RealtimeGateway } from './realtime/realtime.gateway';
     BullModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService<AppConfiguration>) => {
-        const url = new URL(config.getOrThrow('redisUrl', { infer: true }));
-        return {
-          connection: {
-            host: url.hostname,
-            port: Number(url.port || 6379),
-            username: url.username || undefined,
-            password: url.password || undefined,
-            tls: url.protocol === 'rediss:' ? {} : undefined,
-          },
-        };
-      },
+      useFactory: (config: ConfigService<AppConfiguration>) => ({
+        connection: parseRedisConnectionOptions(
+          config.getOrThrow('redisUrl', { infer: true }),
+        ),
+      }),
     }),
     BullModule.registerQueue({ name: 'outbox' }),
   ],

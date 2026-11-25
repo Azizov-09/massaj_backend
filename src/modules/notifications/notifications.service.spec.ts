@@ -18,6 +18,7 @@ describe('NotificationsService (Preferences & Deduplication)', () => {
       }),
       notification: {
         findUnique: jest.fn(),
+        findFirst: jest.fn(),
         create: jest.fn(),
         findMany: jest.fn(),
         count: jest.fn(),
@@ -261,6 +262,61 @@ describe('NotificationsService (Preferences & Deduplication)', () => {
       expect(list.items[0]).toEqual(
         expect.objectContaining({ id: 'n-1', userId: 'user-10', recipientUserId: 'user-10' }),
       );
+    });
+
+    it('safely maps legacy ANNOUNCEMENT notifications to SYSTEM in listForUser and getOne without failing', async () => {
+      const legacyRow = {
+        id: 'legacy-ann-1',
+        userId: 'user-10',
+        type: NotificationType.ANNOUNCEMENT,
+        title: 'Legacy Notice',
+        message: 'Center announcement',
+        deliveries: [],
+      };
+      mockPrisma.notification.findMany.mockResolvedValue([legacyRow]);
+      mockPrisma.notification.count.mockResolvedValue(1);
+      mockPrisma.notification.findFirst.mockResolvedValue(legacyRow);
+
+      const list = await service.listForUser('user-10', 1, 20);
+      const single = await service.getOne('legacy-ann-1', 'user-10');
+
+      expect(list.items[0]).toEqual(
+        expect.objectContaining({
+          type: NotificationType.SYSTEM,
+          recipientUserId: 'user-10',
+        }),
+      );
+      expect(single.type).toBe(NotificationType.SYSTEM);
+      expect(single.recipientUserId).toBe('user-10');
+    });
+
+    it('reads and updates preferences without announcementInApp/announcementSms fields', async () => {
+      mockPrisma.notificationPreference.upsert.mockResolvedValue({
+        id: 'pref-1',
+        userId: 'user-10',
+        paymentInApp: true,
+        paymentSms: true,
+        debtInApp: true,
+        debtSms: true,
+        assessmentInApp: true,
+        progressInApp: true,
+        announcementInApp: true,
+        announcementSms: false,
+      });
+
+      await service.preferences('user-10');
+      expect(mockPrisma.notificationPreference.upsert).toHaveBeenCalledWith({
+        where: { userId: 'user-10' },
+        create: { userId: 'user-10' },
+        update: {},
+      });
+
+      await service.updatePreferences('user-10', { paymentSms: false });
+      expect(mockPrisma.notificationPreference.upsert).toHaveBeenLastCalledWith({
+        where: { userId: 'user-10' },
+        create: { userId: 'user-10', paymentSms: false },
+        update: { paymentSms: false },
+      });
     });
   });
 });
