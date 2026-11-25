@@ -151,6 +151,7 @@ enum AppointmentBillingStatus {
   UNBILLED
   CHARGED
   REVERSED
+  FREE
 }
 
 enum IdempotencyStatus {
@@ -485,8 +486,10 @@ model Transaction {
   reverses               Transaction?          @relation("TransactionReversal", fields: [reversesId], references: [id], onDelete: Restrict)
   reversedBy             Transaction[]         @relation("TransactionReversal")
   idempotencyOperation   IdempotencyOperation? @relation(fields: [idempotencyOperationId], references: [id], onDelete: SetNull)
-  actorUser              User?                 @relation("TransactionActor", fields: [actorUserId], references: [id], onDelete: SetNull)
-  createdAt              DateTime              @default(now())
+  actorUser              User?                      @relation("TransactionActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  billingStateActiveFor  AppointmentBillingState?   @relation("BillingActiveCharge")
+  billingStateLastFor    AppointmentBillingState[]  @relation("BillingLastTransaction")
+  createdAt              DateTime                   @default(now())
 
   @@index([parentId])
   @@index([parentId, occurredAt, id])
@@ -522,6 +525,8 @@ model AppointmentBillingState {
   chargedAmount             Int?
   version                   Int                      @default(0)
   appointment               Appointment              @relation(fields: [appointmentId], references: [id])
+  activeChargeTransaction   Transaction?             @relation("BillingActiveCharge", fields: [activeChargeTransactionId], references: [id], onDelete: Restrict)
+  lastTransaction           Transaction?             @relation("BillingLastTransaction", fields: [lastTransactionId], references: [id], onDelete: SetNull)
   createdAt                 DateTime                 @default(now())
   updatedAt                 DateTime                 @updatedAt
 
