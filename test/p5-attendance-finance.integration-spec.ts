@@ -1182,13 +1182,16 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
     expect(sibTopUp.status).toBe(201);
     expect(await expectWalletEqualsLedger(ids.parentSiblings)).toBe(-70_000n);
 
-    // GET /debtors lists sibling parent ONCE with combined wallet debt = 70_000 and both children
+    // GET /debtors lists sibling parent ONCE with combined wallet debt = 70_000 and both children (paginated)
     const debtorsRes = await request(app.getHttpServer())
       .get('/api/v1/debtors')
+      .query({ page: 1, limit: 100 })
       .set(auth(ownerToken))
       .expect(200);
-    const matching = (debtorsRes.body as Array<{ parentId: string; debt: number; children: Array<{ id: string }> }>)
-      .filter((d) => d.parentId === ids.parentSiblings);
+    expect(debtorsRes.body.meta).toEqual(expect.objectContaining({ page: 1, limit: 100 }));
+    const matching = (
+      debtorsRes.body.items as Array<{ parentId: string; debt: number; children: Array<{ id: string }> }>
+    ).filter((d) => d.parentId === ids.parentSiblings);
     expect(matching).toHaveLength(1);
     const [matchedDebtor] = matching;
     if (!matchedDebtor) {

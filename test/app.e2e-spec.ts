@@ -346,7 +346,9 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       ]);
       expect(balance.body[0].debt).toBe(300_000);
       expect(transactions.body.items.some((row: { paymentId?: string }) => row.paymentId === createdPaymentId)).toBe(true);
-      expect(debtors.body.some((row: { parentId: string; debt: number }) => row.parentId === SEED_IDS.parents[0] && row.debt === 300_000)).toBe(true);
+      expect(
+        debtors.body.items.some((row: { parentId: string; debt: number }) => row.parentId === SEED_IDS.parents[0] && row.debt === 300_000),
+      ).toBe(true);
 
       const parentLogin = await request(app.getHttpServer())
         .post('/api/v1/auth/login')
@@ -804,7 +806,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .set('Authorization', `Bearer ${parentToken}`)
         .expect(200);
 
-      expect(res.body.some((a: any) => a.id === attendanceId)).toBe(true);
+      expect(res.body.items.some((a: any) => a.id === attendanceId)).toBe(true);
     });
 
     it('returns 410 Gone for retired legacy routes (attendance, charges, specialist portal)', async () => {
@@ -959,7 +961,8 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       progressId = createRes.body.id;
       expect(createRes.body.child.fullName).toBe('E2E-Child Temirov');
       expect(createRes.body.specialist.fullName).toBe('Specialist E2E');
-      expect(createRes.body.recordedBy.fullName).toBe('Admin E2E');
+      expect(createRes.body.recordedBy).toBe('Admin E2E');
+      expect(createRes.body.author.fullName).toBe('Admin E2E');
       expect(createRes.body.progressDate).toBe(occurredAt);
 
       const listRes = await request(app.getHttpServer())
@@ -1094,9 +1097,11 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(200);
 
-      expect(res.body.totalRevenue).toBeDefined();
+      expect(res.body.todayReceipts).toBeDefined();
+      expect(res.body.netPerformedServiceFees).toBeDefined();
       expect(res.body.activeChildren).toBeGreaterThanOrEqual(1);
-      expect(res.body.totalDebt).toBeDefined();
+      expect(res.body.familyDebt).toBeDefined();
+      expect(res.body.debtorCount).toBeDefined();
     });
 
     it('GET /api/v1/reports/financial returns structured transaction report', async () => {
