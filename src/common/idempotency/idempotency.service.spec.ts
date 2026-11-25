@@ -1,8 +1,8 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
-import { IdempotencyStatus } from '@prisma/client';
+import { IdempotencyStatus, PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { IdempotencyService } from './idempotency.service';
-import { computeNormalizedRequestHash, stableSerialize } from './idempotency.util';
+import { computeNormalizedRequestHash, runSerializableTx, stableSerialize } from './idempotency.util';
 
 describe('IdempotencyService & util', () => {
   it('computes identical request hashes regardless of property insertion order', () => {
@@ -91,5 +91,32 @@ describe('IdempotencyService & util', () => {
         run: async () => ({ resourceType: 'X', resourceId: 'y', response: {} }),
       }),
     ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('retries Serializable P2034/40P01 conflicts up to max 3 attempts with jitter backoff', async () => {
+    let attempts = 0;
+    const prisma = {
+      $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => {
+        attempts += 1;
+        if (attempts < 3) {
+          throw Object.assign(new Error('could not serialize access'), { code: 'P2034' });
+        }
+        return cb({});
+      }),
+    } as unknown as PrismaClient;
+
+    const result = await runSerializableTx(prisma, async () => 'ok');
+    expect(result).toBe('ok');
+    expect(attempts).toBe(3);
+
+    attempts = 0;
+    const alwaysFail = {
+      $transaction: jest.fn(async () => {
+        attempts += 1;
+        throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+      }),
+    } as unknown as PrismaClient;
+    await expect(runSerializableTx(alwaysFail, async () => 'ok')).rejects.toThrow('deadlock detected');
+    expect(attempts).toBe(3);
   });
 });

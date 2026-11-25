@@ -131,4 +131,29 @@ describe('clinical migration and Goals removal safety', () => {
     expect(p4Sql).not.toMatch(/\bDELETE\s+FROM\b/i);
     expect(p4Sql).toContain('Appointment_rescheduledFromId_active_key');
   });
+
+  it('keeps P5 billing state cutover non-destructive and guards transition before dropping partial unique index', () => {
+    const enumSql = read('prisma/migrations/20261125120000_p5_billing_enum_free/migration.sql');
+    const cutoverSql = read('prisma/migrations/20261125121000_p5_billing_state_cutover/migration.sql');
+    for (const sql of [enumSql, cutoverSql]) {
+      expect(sql).not.toMatch(/\bDROP\s+TABLE\b/i);
+      expect(sql).not.toMatch(/\bDROP\s+COLUMN\b/i);
+      expect(sql).not.toMatch(/\bDROP\s+TYPE\b/i);
+      expect(sql).not.toMatch(/\bTRUNCATE\b/i);
+      expect(sql).not.toMatch(/\bDELETE\s+FROM\b/i);
+    }
+    expect(enumSql).toContain("ADD VALUE IF NOT EXISTS 'FREE'");
+    expect(cutoverSql).toContain('AppointmentBillingState_activeChargeTransactionId_fkey');
+    expect(cutoverSql).toContain('AppointmentBillingState_state_consistency_check');
+    expect(cutoverSql).toContain('DROP INDEX IF EXISTS "Transaction_appointment_charge_once_key"');
+    const preflightIdx = cutoverSql.indexOf('HAVING COUNT(*) > 1');
+    const dropIdx = cutoverSql.indexOf('DROP INDEX IF EXISTS "Transaction_appointment_charge_once_key"');
+    expect(preflightIdx).toBeGreaterThanOrEqual(0);
+    expect(dropIdx).toBeGreaterThan(preflightIdx);
+  });
+
+  it('allows family-level Payment rows with childId IS NULL in data-integrity.audit invalidPaymentRelations check', () => {
+    const auditSql = read('src/database/data-integrity.audit.ts');
+    expect(auditSql).toContain('p."childId" IS NOT NULL AND (c."id" IS NULL OR cp."id" IS NULL)');
+  });
 });

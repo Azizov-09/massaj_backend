@@ -114,14 +114,15 @@ const checks: DiagnosticCheck[] = [
   },
   {
     name: 'invalidPaymentRelations',
-    description: 'Payments missing a child, parent, or matching ChildParent relation.',
+    description: 'Payments missing a parent, or specifying a child without a valid Child/ChildParent relation (family top-ups allow NULL childId).',
     query: Prisma.sql`
       SELECT p."id"::text AS identifier, COUNT(*) OVER()::int AS total
       FROM "Payment" p
-      LEFT JOIN "Child" c ON c."id" = p."childId"
       LEFT JOIN "Parent" pr ON pr."id" = p."parentId"
+      LEFT JOIN "Child" c ON c."id" = p."childId"
       LEFT JOIN "ChildParent" cp ON cp."childId" = p."childId" AND cp."parentId" = p."parentId"
-      WHERE c."id" IS NULL OR pr."id" IS NULL OR cp."id" IS NULL
+      WHERE pr."id" IS NULL
+         OR (p."childId" IS NOT NULL AND (c."id" IS NULL OR cp."id" IS NULL))
       ORDER BY p."id" LIMIT 100`,
   },
   {

@@ -1,7 +1,13 @@
 import { createHash } from 'crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 
-const MAX_SERIALIZABLE_RETRIES = 4;
+const MAX_SERIALIZABLE_ATTEMPTS = 3;
+
+function sleepWithJitter(attempt: number): Promise<void> {
+  const backoff = Math.min(20 * 2 ** Math.max(0, attempt - 1), 80);
+  const jitter = Math.floor(Math.random() * 25);
+  return new Promise((resolve) => setTimeout(resolve, backoff + jitter));
+}
 
 export function stableSerialize(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -49,7 +55,7 @@ export function isPrismaSerializationFailure(error: unknown): boolean {
 export async function runSerializableTx<T>(
   prisma: PrismaClient,
   work: (tx: Prisma.TransactionClient) => Promise<T>,
-  maxRetries: number = MAX_SERIALIZABLE_RETRIES,
+  maxAttempts: number = MAX_SERIALIZABLE_ATTEMPTS,
 ): Promise<T> {
   let attempt = 0;
   while (true) {
@@ -61,11 +67,24 @@ export async function runSerializableTx<T>(
       });
     } catch (error) {
       attempt += 1;
-      if (!isPrismaSerializationFailure(error) || attempt >= maxRetries) {
+      if (!isPrismaSerializationFailure(error) || attempt >= maxAttempts) {
         throw error;
       }
+      await sleepWithJitter(attempt);
     }
   }
+}
+
+export function walletLockKey(parentId: string): string {
+  return `1_wallet:${parentId}`;
+}
+
+export function assignmentLockKey(assignmentId: string): string {
+  return `2_assignment:${assignmentId}`;
+}
+
+export function appointmentLockKey(appointmentId: string): string {
+  return `3_appointment:${appointmentId}`;
 }
 
 /**
