@@ -32,4 +32,5 @@ export const environmentSchema = Joi.object({
   SUPER_ADMIN_PASSWORD: Joi.string().min(12).when('NODE_ENV', { is: 'production', then: Joi.required(), otherwise: Joi.optional() }),
   SUPER_ADMIN_FULL_NAME: Joi.string().when('NODE_ENV', { is: 'production', then: Joi.required(), otherwise: Joi.optional() }),
   SWAGGER_ENABLED: Joi.boolean().truthy('true').falsy('false').default(false),
+  MAX_ASSIGNMENT_SESSIONS: Joi.number().integer().min(1).max(365).default(100),
 }).unknown(true);

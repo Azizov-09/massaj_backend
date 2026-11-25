@@ -7,6 +7,10 @@ export interface AppConfiguration {
   redisUrl: string;
   throttle: { ttl: number; limit: number };
   sms: { enabled: boolean; provider?: string; apiUrl?: string; apiKey?: string; sender?: string };
+  assignment: {
+    /** Hard upper cap for totalSessions / single assignment creation & total extended sessions (MAX_ASSIGNMENT_SESSIONS, default 100, range 1..365). */
+    maxSessions: number;
+  };
 }
 
 export default (): AppConfiguration => ({
@@ -25,5 +29,8 @@ export default (): AppConfiguration => ({
   sms: {
     enabled: process.env.SMS_ENABLED === 'true', provider: process.env.SMS_PROVIDER,
     apiUrl: process.env.SMS_API_URL, apiKey: process.env.SMS_API_KEY, sender: process.env.SMS_SENDER,
+  },
+  assignment: {
+    maxSessions: Number(process.env.MAX_ASSIGNMENT_SESSIONS ?? 100),
   },
 });

@@ -122,4 +122,13 @@ describe('clinical migration and Goals removal safety', () => {
     expect(schema).toMatch(/enum NotificationType[\s\S]*ANNOUNCEMENT/);
     expect(schema).toMatch(/enum AttendanceStatus[\s\S]*LATE[\s\S]*NO_SHOW/);
   });
+
+  it('keeps P4 reschedule partial-unique migration strictly additive', () => {
+    const p4Sql = read('prisma/migrations/20261125110000_p4_appointment_reschedule_unique/migration.sql');
+    expect(p4Sql).not.toMatch(/\bDROP\s+TABLE\b/i);
+    expect(p4Sql).not.toMatch(/\bDROP\s+COLUMN\b/i);
+    expect(p4Sql).not.toMatch(/\bTRUNCATE\b/i);
+    expect(p4Sql).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(p4Sql).toContain('Appointment_rescheduledFromId_active_key');
+  });
 });
