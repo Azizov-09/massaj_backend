@@ -59,6 +59,20 @@ describe('Part C Backfill CLI Guards and Reconciliation Docs', () => {
       ).toThrow('production safety guard');
 
       expect(() =>
+        assertSafeCliTarget(['--confirm-db=main', '--confirm-host=localhost'], {
+          ...baseEnv,
+          DATABASE_URL: 'postgresql://postgres:secret@localhost:5432/main',
+        }),
+      ).toThrow('production safety guard');
+
+      expect(() =>
+        assertSafeCliTarget(['--confirm-db=postgres', '--confirm-host=localhost'], {
+          ...baseEnv,
+          DATABASE_URL: 'postgresql://postgres:secret@localhost:5432/postgres',
+        }),
+      ).toThrow('production safety guard');
+
+      expect(() =>
         assertSafeCliTarget(['--confirm-db=wrong_db', '--confirm-host=localhost'], baseEnv),
       ).toThrow('Database confirmation mismatch');
 
@@ -324,22 +338,26 @@ describe('Part C Backfill CLI Guards and Reconciliation Docs', () => {
   });
 
   describe('assertP3bIntegrationDatabaseUrl fail-closed guard', () => {
-    it('accepts only exact 127.0.0.1:55432/massaj_p3b_test inline target', () => {
+    it('accepts only exact p3b_tester@127.0.0.1:5432/massaj_p3b_test inline target', () => {
       expect(
-        assertP3bIntegrationDatabaseUrl('postgresql://postgres:pw@127.0.0.1:55432/massaj_p3b_test'),
+        assertP3bIntegrationDatabaseUrl('postgresql://p3b_tester:pw@127.0.0.1:5432/massaj_p3b_test'),
       ).toEqual({
-        databaseUrl: 'postgresql://postgres:pw@127.0.0.1:55432/massaj_p3b_test',
+        databaseUrl: 'postgresql://p3b_tester:pw@127.0.0.1:5432/massaj_p3b_test',
         host: '127.0.0.1',
-        port: 55432,
+        port: 5432,
         databaseName: 'massaj_p3b_test',
+        username: 'p3b_tester',
       });
 
       expect(() => assertP3bIntegrationDatabaseUrl(undefined)).toThrow('inline DATABASE_URL is required');
       expect(() =>
-        assertP3bIntegrationDatabaseUrl('postgresql://postgres:pw@localhost:5432/child_rehab_crm'),
+        assertP3bIntegrationDatabaseUrl('postgresql://postgres:pw@127.0.0.1:5432/massaj_p3b_test'),
       ).toThrow('integration target mismatch');
       expect(() =>
-        assertP3bIntegrationDatabaseUrl('postgresql://postgres:pw@127.0.0.1:55432/massaj_p3b_shadow'),
+        assertP3bIntegrationDatabaseUrl('postgresql://p3b_tester:pw@localhost:5432/child_rehab_crm'),
+      ).toThrow('integration target mismatch');
+      expect(() =>
+        assertP3bIntegrationDatabaseUrl('postgresql://p3b_tester:pw@127.0.0.1:5432/massaj_p3b_shadow'),
       ).toThrow('integration target mismatch');
     });
   });

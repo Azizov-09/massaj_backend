@@ -437,6 +437,19 @@ describe('P3b PostgreSQL Constraints, Partial Uniques & BigInt Integration Tests
             parentId: ids.parent,
             specialistId: ids.specialist,
             serviceId: ids.service,
+            startAt: new Date('2026-12-03T10:00:00Z'),
+            endAt: new Date('2026-12-03T10:00:00Z'),
+          },
+        }),
+      ).rejects.toThrow();
+
+      await expect(
+        prisma.appointment.create({
+          data: {
+            childId: ids.child1,
+            parentId: ids.parent,
+            specialistId: ids.specialist,
+            serviceId: ids.service,
             version: -1,
           },
         }),
@@ -703,21 +716,19 @@ describe('P3b PostgreSQL Constraints, Partial Uniques & BigInt Integration Tests
       `);
       expect(rawRows[0]?.total).toBe(3_000_000_000n);
 
-      let sumInfo: string;
-      try {
-        const agg = await prisma.transaction.aggregate({
-          where: {
-            parentId: ids.parent,
-            type: TransactionType.ADJUSTMENT,
-            direction: TransactionDirection.IN,
-          },
-          _sum: { amount: true },
-        });
-        sumInfo = `type=${typeof agg._sum.amount}, value=${String(agg._sum.amount)}`;
-      } catch (err) {
-        sumInfo = `ERROR=${err instanceof Error ? err.message : String(err)}`;
-      }
-      process.stdout.write(`[E2_PRISMA_SUM_GT_INT32] ${sumInfo}\n`);
+      const agg = await prisma.transaction.aggregate({
+        where: {
+          parentId: ids.parent,
+          type: TransactionType.ADJUSTMENT,
+          direction: TransactionDirection.IN,
+        },
+        _sum: { amount: true },
+      });
+      expect(typeof agg._sum.amount).toBe('number');
+      expect(agg._sum.amount).toBe(3_000_000_000);
+      process.stdout.write(
+        `[E2_PRISMA_SUM_GT_INT32] type=${typeof agg._sum.amount}, value=${String(agg._sum.amount)}\n`,
+      );
     });
   });
 });

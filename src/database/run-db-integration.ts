@@ -6,6 +6,7 @@ export interface VerifiedIntegrationTarget {
   host: string;
   port: number;
   databaseName: string;
+  username: string;
 }
 
 export function assertP3bIntegrationDatabaseUrl(rawUrl: string | undefined): VerifiedIntegrationTarget {
@@ -27,14 +28,20 @@ export function assertP3bIntegrationDatabaseUrl(rawUrl: string | undefined): Ver
   const host = parsed.hostname;
   const port = parsed.port ? Number(parsed.port) : 5432;
   const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+  const username = decodeURIComponent(parsed.username);
 
-  if (host !== '127.0.0.1' || port !== 55432 || databaseName !== 'massaj_p3b_test') {
+  if (
+    host !== '127.0.0.1' ||
+    port !== 5432 ||
+    databaseName !== 'massaj_p3b_test' ||
+    username !== 'p3b_tester'
+  ) {
     throw new Error(
-      `Fail-closed: integration target mismatch. Expected host=127.0.0.1, port=55432, db=massaj_p3b_test; got host=${host}, port=${port}, db=${databaseName}`,
+      `Fail-closed: integration target mismatch. Expected user=p3b_tester, host=127.0.0.1, port=5432, db=massaj_p3b_test; got user=${username}, host=${host}, port=${port}, db=${databaseName}`,
     );
   }
 
-  return { databaseUrl: rawUrl.trim(), host, port, databaseName };
+  return { databaseUrl: rawUrl.trim(), host, port, databaseName, username };
 }
 
 function main(): void {
@@ -44,7 +51,7 @@ function main(): void {
 
   const target = assertP3bIntegrationDatabaseUrl(process.env.DATABASE_URL);
   process.stdout.write(
-    `[test:integration] Verified target host=${target.host}, port=${target.port}, db=${target.databaseName} (Redis disabled)\n`,
+    `[test:integration] Verified target user=${target.username}, host=${target.host}, port=${target.port}, db=${target.databaseName} (Redis disabled)\n`,
   );
 
   // Strip REDIS_URL in child environment so integration tests never touch Redis
