@@ -227,7 +227,79 @@ const checks: DiagnosticCheck[] = [
       WHERE o."eventType" NOT IN ('SEND_SMS_NOTIFICATION')
       ORDER BY o."id" LIMIT 100`,
   },
+  {
+    name: 'parentWalletLedgerMismatches',
+    description: 'Materialized ParentWallet rows whose netUZS differs from non-EXPENSE Transaction bigint aggregate.',
+    query: Prisma.sql`
+      SELECT pw."parentId"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "ParentWallet" pw
+      LEFT JOIN (
+        SELECT
+          t."parentId",
+          SUM(
+            CASE WHEN t."direction" = 'IN' THEN t."amount"::bigint ELSE -t."amount"::bigint END
+          )::bigint AS "ledgerNet"
+        FROM "Transaction" t
+        WHERE t."parentId" IS NOT NULL
+          AND t."type" <> 'EXPENSE'
+        GROUP BY t."parentId"
+      ) l ON l."parentId" = pw."parentId"
+      WHERE pw."netUZS" IS DISTINCT FROM COALESCE(l."ledgerNet", 0::bigint)
+      ORDER BY pw."parentId" LIMIT 100`,
+  },
 ];
+
+export interface WalletReconciliationAuditReport {
+  mismatches: Array<{
+    parentId: string;
+    walletNetUZS: string;
+    ledgerNetUZS: string;
+  }>;
+  coldParentsWithTransactions: number;
+}
+
+/**
+ * Read-only database-side reconciliation check between materialized ParentWallet rows
+ * and non-EXPENSE Transaction ledger sums (64-bit integer safe).
+ */
+export async function auditParentWalletReconciliation(
+  prisma: PrismaClient,
+): Promise<WalletReconciliationAuditReport> {
+  const [mismatches, coldRows] = await Promise.all([
+    prisma.$queryRaw<Array<{ parentId: string; walletNetUZS: string; ledgerNetUZS: string }>>(Prisma.sql`
+      SELECT
+        pw."parentId"::text AS "parentId",
+        pw."netUZS"::text AS "walletNetUZS",
+        COALESCE(l."ledgerNet", 0::bigint)::text AS "ledgerNetUZS"
+      FROM "ParentWallet" pw
+      LEFT JOIN (
+        SELECT
+          t."parentId",
+          SUM(
+            CASE WHEN t."direction" = 'IN' THEN t."amount"::bigint ELSE -t."amount"::bigint END
+          )::bigint AS "ledgerNet"
+        FROM "Transaction" t
+        WHERE t."parentId" IS NOT NULL
+          AND t."type" <> 'EXPENSE'
+        GROUP BY t."parentId"
+      ) l ON l."parentId" = pw."parentId"
+      WHERE pw."netUZS" IS DISTINCT FROM COALESCE(l."ledgerNet", 0::bigint)
+      ORDER BY pw."parentId" LIMIT 100
+    `),
+    prisma.$queryRaw<Array<{ total: number }>>(Prisma.sql`
+      SELECT COUNT(DISTINCT t."parentId")::int AS total
+      FROM "Transaction" t
+      LEFT JOIN "ParentWallet" pw ON pw."parentId" = t."parentId"
+      WHERE t."parentId" IS NOT NULL
+        AND t."type" <> 'EXPENSE'
+        AND pw."id" IS NULL
+    `),
+  ]);
+  return {
+    mismatches,
+    coldParentsWithTransactions: coldRows[0]?.total ?? 0,
+  };
+}
 
 async function main(): Promise<void> {
   if (process.env.NODE_ENV === 'production' && process.env.PRODUCTION_DIAGNOSTICS_APPROVED !== 'true') {
@@ -323,8 +395,10 @@ async function main(): Promise<void> {
   }
 }
 
-void main().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : 'Data integrity audit failed';
-  process.stderr.write(`${message}\n`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  void main().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : 'Data integrity audit failed';
+    process.stderr.write(`${message}\n`);
+    process.exitCode = 1;
+  });
+}

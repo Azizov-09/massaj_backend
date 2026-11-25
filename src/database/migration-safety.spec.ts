@@ -152,8 +152,10 @@ describe('clinical migration and Goals removal safety', () => {
     expect(dropIdx).toBeGreaterThan(preflightIdx);
   });
 
-  it('allows family-level Payment rows with childId IS NULL in data-integrity.audit invalidPaymentRelations check', () => {
+  it('allows family-level Payment rows with childId IS NULL in data-integrity.audit invalidPaymentRelations check and audits ParentWallet parity', () => {
     const auditSql = read('src/database/data-integrity.audit.ts');
     expect(auditSql).toContain('p."childId" IS NOT NULL AND (c."id" IS NULL OR cp."id" IS NULL)');
+    expect(auditSql).toContain('parentWalletLedgerMismatches');
+    expect(auditSql).toContain("t.\"type\" <> 'EXPENSE'");
   });
 });

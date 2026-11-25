@@ -26,9 +26,11 @@ import { IdempotencyModule } from '../src/common/idempotency/idempotency.module'
 import { RequestIdMiddleware } from '../src/common/middleware/request-id.middleware';
 import { AccessService } from '../src/common/services/access.service';
 import configuration from '../src/config/configuration';
+import { auditParentWalletReconciliation } from '../src/database/data-integrity.audit';
 import { PrismaModule } from '../src/database/prisma.module';
 import { PrismaService } from '../src/database/prisma.service';
 import { assertP3bIntegrationDatabaseUrl } from '../src/database/run-db-integration';
+import { backfillBillingState } from '../scripts/backfill-billing-state';
 import { AppointmentSchedulingService } from '../src/modules/appointments/appointment-scheduling.service';
 import { AppointmentsController } from '../src/modules/appointments/appointments.controller';
 import { AppointmentsService } from '../src/modules/appointments/appointments.service';
@@ -85,11 +87,19 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
     parentPagingSession: randomUUID(),
     parentPaging: randomUUID(),
 
+    parentLegacyUser: randomUUID(),
+    parentLegacy: randomUUID(),
+
+    parentLegacyChargeUser: randomUUID(),
+    parentLegacyCharge: randomUUID(),
+
     childPrimary: randomUUID(),
     childMath: randomUUID(),
     childSibA: randomUUID(),
     childSibB: randomUUID(),
     childRefund: randomUUID(),
+    childLegacy: randomUUID(),
+    childLegacyCharge: randomUUID(),
 
     service160: randomUUID(),
     service150: randomUUID(),
@@ -256,6 +266,22 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
           role: Role.PARENT,
           status: UserStatus.ACTIVE,
         },
+        {
+          id: ids.parentLegacyUser,
+          fullName: 'P5 Legacy Reconcile Parent',
+          phone: uniquePhone('9'),
+          passwordHash: 'p5-hash',
+          role: Role.PARENT,
+          status: UserStatus.ACTIVE,
+        },
+        {
+          id: ids.parentLegacyChargeUser,
+          fullName: 'P5 Legacy Charge Parent',
+          phone: uniquePhone('0'),
+          passwordHash: 'p5-hash',
+          role: Role.PARENT,
+          status: UserStatus.ACTIVE,
+        },
       ],
     });
 
@@ -297,6 +323,8 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
         { id: ids.parentSiblings, userId: ids.parentSiblingsUser },
         { id: ids.parentRefund, userId: ids.parentRefundUser },
         { id: ids.parentPaging, userId: ids.parentPagingUser },
+        { id: ids.parentLegacy, userId: ids.parentLegacyUser },
+        { id: ids.parentLegacyCharge, userId: ids.parentLegacyChargeUser },
       ],
     });
 
@@ -337,6 +365,20 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
           birthDate: new Date('2020-09-01T00:00:00Z'),
           gender: Gender.MALE,
         },
+        {
+          id: ids.childLegacy,
+          firstName: 'Samira',
+          lastName: 'P5Legacy',
+          birthDate: new Date('2020-01-15T00:00:00Z'),
+          gender: Gender.FEMALE,
+        },
+        {
+          id: ids.childLegacyCharge,
+          firstName: 'Bobur',
+          lastName: 'P5LegacyCharge',
+          birthDate: new Date('2021-08-10T00:00:00Z'),
+          gender: Gender.MALE,
+        },
       ],
     });
 
@@ -347,6 +389,8 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
         { childId: ids.childSibA, parentId: ids.parentSiblings, relationship: 'Father', isPrimary: true },
         { childId: ids.childSibB, parentId: ids.parentSiblings, relationship: 'Father', isPrimary: true },
         { childId: ids.childRefund, parentId: ids.parentRefund, relationship: 'Mother', isPrimary: true },
+        { childId: ids.childLegacy, parentId: ids.parentLegacy, relationship: 'Mother', isPrimary: true },
+        { childId: ids.childLegacyCharge, parentId: ids.parentLegacyCharge, relationship: 'Father', isPrimary: true },
       ],
     });
 
@@ -394,6 +438,8 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
         ids.parentSiblingsUser,
         ids.parentRefundUser,
         ids.parentPagingUser,
+        ids.parentLegacyUser,
+        ids.parentLegacyChargeUser,
       ];
       const ownedParents = [
         ids.parent1,
@@ -401,6 +447,8 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
         ids.parentSiblings,
         ids.parentRefund,
         ids.parentPaging,
+        ids.parentLegacy,
+        ids.parentLegacyCharge,
       ];
       const ownedChildren = [
         ids.childPrimary,
@@ -408,6 +456,8 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
         ids.childSibA,
         ids.childSibB,
         ids.childRefund,
+        ids.childLegacy,
+        ids.childLegacyCharge,
       ];
 
       await prisma.$transaction([
@@ -1401,6 +1451,206 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
     expect(p1Tx.body.items.length).toBeGreaterThan(0);
     for (const row of p1Tx.body.items as Array<{ parentId: string }>) {
       expect(row.parentId).toBe(ids.parent1);
+    }
+  });
+
+  it('T16: blocks UNMARKED->PRESENT with 409 LEGACY_CHARGE_EXISTS when unreversed legacy charge lacks AppointmentBillingState, and backfills unambiguously via backfillBillingState', async () => {
+    // 1. Appointment under assignment with an existing unreversed legacy SESSION_CHARGE and NO AppointmentBillingState
+    const asgRes = await request(app.getHttpServer())
+      .post('/api/v1/service-assignments')
+      .set(auth(ownerToken))
+      .send({
+        childId: ids.childLegacyCharge,
+        serviceId: ids.service160,
+        totalSessions: 1,
+        startDate: '2027-03-02',
+        workingDays: [2],
+        startTime: null,
+        idempotencyKey: `p5-t16-asg-${randomUUID()}`,
+      })
+      .expect(201);
+    const legacyAppt = await prisma.appointment.findFirstOrThrow({
+      where: { assignmentId: asgRes.body.id },
+    });
+
+    const legacyChargeTx = await prisma.transaction.create({
+      data: {
+        parentId: ids.parentLegacyCharge,
+        childId: ids.childLegacyCharge,
+        appointmentId: legacyAppt.id,
+        assignmentId: asgRes.body.id,
+        type: TransactionType.SESSION_CHARGE,
+        direction: TransactionDirection.OUT,
+        amount: 160_000,
+        description: 'Pre-P5 legacy charge without billing state',
+      },
+    });
+
+    // UNMARKED -> PRESENT must reject with 409 LEGACY_CHARGE_EXISTS and create 0 new charges
+    const errRes = await request(app.getHttpServer())
+      .post(`/api/v1/appointments/${legacyAppt.id}/attendance`)
+      .set(auth(ownerToken))
+      .send({
+        status: 'PRESENT',
+        expectedVersion: 0,
+        idempotencyKey: `p5-t16-commit-${randomUUID()}`,
+      })
+      .expect(409);
+    expect(errRes.body.code).toBe(DomainErrorCode.LEGACY_CHARGE_EXISTS);
+    expect(await prisma.transaction.count({ where: { appointmentId: legacyAppt.id } })).toBe(1);
+
+    // 2. Ambiguous fixture with 2 unreversed charges -> must be isolated into BLOCKED by backfillBillingState
+    const ambiguousAppt = await prisma.appointment.create({
+      data: {
+        childId: ids.childLegacyCharge,
+        parentId: ids.parentLegacyCharge,
+        specialistId: ids.ownerSpecialist,
+        serviceId: ids.service160,
+        scheduledDate: new Date('2026-10-08T00:00:00Z'),
+        startAt: new Date('2026-10-08T05:00:00Z'),
+        endAt: new Date('2026-10-08T05:45:00Z'),
+        status: AppointmentStatus.COMPLETED,
+      },
+    });
+    await prisma.transaction.createMany({
+      data: [
+        {
+          parentId: ids.parentLegacyCharge,
+          childId: ids.childLegacyCharge,
+          appointmentId: ambiguousAppt.id,
+          type: TransactionType.SESSION_CHARGE,
+          direction: TransactionDirection.OUT,
+          amount: 160_000,
+          description: 'Ambiguous legacy charge 1',
+        },
+        {
+          parentId: ids.parentLegacyCharge,
+          childId: ids.childLegacyCharge,
+          appointmentId: ambiguousAppt.id,
+          type: TransactionType.SESSION_CHARGE,
+          direction: TransactionDirection.OUT,
+          amount: 160_000,
+          description: 'Ambiguous legacy charge 2',
+        },
+      ],
+    });
+
+    const dryRun = await backfillBillingState(prisma, false);
+    expect(dryRun.plannedCreates).toBeGreaterThanOrEqual(1);
+    expect(dryRun.created).toBe(0);
+    expect(dryRun.blocked.some((b) => b.appointmentId === ambiguousAppt.id)).toBe(true);
+    expect(await prisma.appointmentBillingState.findUnique({ where: { appointmentId: legacyAppt.id } })).toBeNull();
+
+    const applied = await backfillBillingState(prisma, true);
+    expect(applied.created).toBeGreaterThanOrEqual(1);
+    const createdState = await prisma.appointmentBillingState.findUniqueOrThrow({
+      where: { appointmentId: legacyAppt.id },
+    });
+    expect(createdState.status).toBe(AppointmentBillingStatus.CHARGED);
+    expect(createdState.activeChargeTransactionId).toBe(legacyChargeTx.id);
+    expect(createdState.chargedAmount).toBe(160_000);
+    expect(await prisma.appointmentBillingState.findUnique({ where: { appointmentId: ambiguousAppt.id } })).toBeNull();
+
+    // Idempotent repeat run creates 0 new rows
+    const secondRun = await backfillBillingState(prisma, true);
+    expect(secondRun.created).toBe(0);
+    expect(secondRun.skippedExisting).toBeGreaterThanOrEqual(1);
+  });
+
+  it('T17: reconciles cold legacy parent wallet lazily on first P5 op, excludes EXPENSE, and passes auditParentWalletReconciliation', async () => {
+    const legacyPay = await prisma.payment.create({
+      data: {
+        parentId: ids.parentLegacy,
+        childId: null,
+        amount: 100_000,
+        method: PaymentMethod.CASH,
+        paidAt: new Date('2026-10-05T10:00:00Z'),
+      },
+    });
+    await prisma.transaction.createMany({
+      data: [
+        {
+          parentId: ids.parentLegacy,
+          paymentId: legacyPay.id,
+          type: TransactionType.PAYMENT,
+          direction: TransactionDirection.IN,
+          amount: 100_000,
+          description: 'Legacy opening payment',
+        },
+        {
+          parentId: ids.parentLegacy,
+          childId: ids.childLegacy,
+          type: TransactionType.SESSION_CHARGE,
+          direction: TransactionDirection.OUT,
+          amount: 150_000,
+          description: 'Legacy session charge',
+        },
+        {
+          parentId: ids.parentLegacy,
+          type: TransactionType.EXPENSE,
+          direction: TransactionDirection.OUT,
+          amount: 500_000,
+          description: 'Clinic expense tagged with parentId must be excluded from wallet',
+        },
+      ],
+    });
+
+    const preAudit = await auditParentWalletReconciliation(prisma);
+    expect(preAudit.mismatches).toEqual([]);
+    expect(preAudit.coldParentsWithTransactions).toBeGreaterThanOrEqual(1);
+    expect(await prisma.parentWallet.findUnique({ where: { parentId: ids.parentLegacy } })).toBeNull();
+
+    // First P5 operation opens ParentWallet lazily from prior ledger net (-50k) + 70k = +20k
+    const topRes = await request(app.getHttpServer())
+      .post('/api/v1/payments/top-up')
+      .set(auth(ownerToken))
+      .send({
+        parentId: ids.parentLegacy,
+        amount: 70_000,
+        method: PaymentMethod.CASH,
+        idempotencyKey: `p5-t17-topup-${randomUUID()}`,
+      })
+      .expect(201);
+    expect(topRes.body.parentAccount).toEqual({
+      parentId: ids.parentLegacy,
+      net: 20_000,
+      balance: 20_000,
+      debt: 0,
+    });
+
+    const walletRow = await prisma.parentWallet.findUniqueOrThrow({ where: { parentId: ids.parentLegacy } });
+    expect(walletRow.netUZS).toBe(20_000n);
+
+    const postAudit = await auditParentWalletReconciliation(prisma);
+    expect(postAudit.mismatches).toEqual([]);
+  });
+
+  it('T18: returns 503 SERIALIZATION_RETRY_EXHAUSTED with X-Request-Id when max 3 Serializable attempts fail', async () => {
+    const reqId = `req-p5-retry-${randomUUID()}`;
+    const txSpy = jest
+      .spyOn(prisma, '$transaction')
+      .mockRejectedValue(Object.assign(new Error('could not serialize access'), { code: 'P2034' }));
+
+    try {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/payments/top-up')
+        .set('X-Request-Id', reqId)
+        .set(auth(ownerToken))
+        .send({
+          parentId: ids.parentLegacy,
+          amount: 25_000,
+          method: PaymentMethod.CASH,
+          idempotencyKey: `p5-t18-retry-${randomUUID()}`,
+        })
+        .expect(503);
+
+      expect(res.headers['x-request-id']).toBe(reqId);
+      expect(res.body.statusCode).toBe(503);
+      expect(res.body.code).toBe(DomainErrorCode.SERIALIZATION_RETRY_EXHAUSTED);
+      expect(res.body.requestId).toBe(reqId);
+      expect(txSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      txSpy.mockRestore();
     }
   });
 });

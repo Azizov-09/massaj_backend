@@ -232,6 +232,87 @@ describe('FinanceService (P5 Wallet & Ledger Unit Tests)', () => {
       );
       expect(result).toEqual({ parentId: 'p-1', net: 50_000, balance: 50_000, debt: 0 });
     });
+
+    it('resolves parent strictly by Parent.id in topUpWallet without findFirst OR fallback', async () => {
+      mockPrisma.parent.findUnique.mockResolvedValueOnce(null);
+
+      await expect(
+        service.topUpWallet(
+          {
+            parentId: 'user-id-not-parent-id',
+            amount: 100_000,
+            method: PaymentMethod.CASH,
+            idempotencyKey: 'strict-parent-topup-1',
+          },
+          owner,
+        ),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(mockPrisma.parent.findUnique).toHaveBeenCalledWith({
+        where: { id: 'user-id-not-parent-id' },
+        select: { id: true, userId: true, user: { select: { status: true } } },
+      });
+      expect(mockPrisma.parent.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('presents family-level payments safely when child is null in paymentById', async () => {
+      mockPrisma.payment.findUnique.mockResolvedValueOnce({
+        id: 'pay-family-1',
+        parentId: 'parent-1',
+        childId: null,
+        amount: 300_000,
+        method: PaymentMethod.CARD,
+        note: 'Family deposit',
+        idempotencyKey: 'fam-key-1234',
+        paidAt: new Date('2026-11-25T05:00:00.000Z'),
+        createdAt: new Date('2026-11-25T05:00:01.000Z'),
+        parent: {
+          id: 'parent-1',
+          user: { fullName: 'Malika Aliyeva', phone: '+998903000001' },
+        },
+        child: null,
+      });
+
+      const presented = await service.paymentById('pay-family-1');
+      expect(presented.child).toBeNull();
+      expect(presented.payer).toEqual({
+        id: 'parent-1',
+        fullName: 'Malika Aliyeva',
+        phone: '+998903000001',
+      });
+    });
+
+    it('applies Asia/Tashkent date range bounds on payments and transactions queries', async () => {
+      mockPrisma.payment.findMany.mockResolvedValueOnce([]);
+      mockPrisma.payment.count.mockResolvedValueOnce(0);
+      await service.payments('p-1', 'c-1', 1, 20, '2026-10-01', '2026-10-10');
+      expect(mockPrisma.payment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            parentId: 'p-1',
+            childId: 'c-1',
+            paidAt: {
+              gte: new Date('2026-09-30T19:00:00.000Z'),
+              lte: new Date('2026-10-10T18:59:59.999Z'),
+            },
+          }),
+        }),
+      );
+
+      mockPrisma.transaction.findMany.mockResolvedValueOnce([]);
+      mockPrisma.transaction.count.mockResolvedValueOnce(0);
+      await service.transactions('p-1', 'c-1', 1, 20, '2026-10-01', '2026-10-10');
+      expect(mockPrisma.transaction.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            AND: expect.arrayContaining([
+              { parentId: 'p-1' },
+              { childId: 'c-1' },
+            ]),
+          }),
+        }),
+      );
+    });
   });
 });
 
@@ -247,16 +328,22 @@ describe('Finance DTO validation (P5)', () => {
     await expect(validate(dto)).resolves.toHaveLength(0);
   });
 
-  it('rejects invalid TopUpWalletDto bounds', async () => {
+  it.each([
+    ['parentId', { parentId: 'not-a-uuid' }],
+    ['amount', { amount: 0 }],
+    ['amount', { amount: -10 }],
+    ['amount', { amount: 2_000_000_001 }],
+    ['method', { method: 'BITCOIN' }],
+    ['idempotencyKey', { idempotencyKey: 'short' }],
+  ])('rejects invalid TopUpWalletDto field %s', async (property, bad) => {
     const base = {
       parentId: 'a8098c1a-f86e-11da-bd1a-00112444be1e',
       amount: 100_000,
       method: PaymentMethod.CASH,
       idempotencyKey: 'topup-request-1',
     };
-    for (const bad of [{ amount: 0 }, { amount: -10 }, { amount: 2_000_000_001 }, { idempotencyKey: 'short' }]) {
-      const dto = Object.assign(new TopUpWalletDto(), base, bad);
-      expect((await validate(dto)).length).toBeGreaterThan(0);
-    }
+    const dto = Object.assign(new TopUpWalletDto(), base, bad);
+    const errors = await validate(dto);
+    expect(errors.some((e) => e.property === property)).toBe(true);
   });
 });
