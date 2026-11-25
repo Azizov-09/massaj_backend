@@ -158,4 +158,18 @@ describe('clinical migration and Goals removal safety', () => {
     expect(auditSql).toContain('parentWalletLedgerMismatches');
     expect(auditSql).toContain("t.\"type\" <> 'EXPENSE'");
   });
+
+  it('keeps P6 reporting read index migration strictly additive with zero destructive DDL', () => {
+    const sql = read('prisma/migrations/20261125130000_p6_reporting_read_indexes/migration.sql');
+    expect(sql).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX|TYPE)\b/i);
+    expect(sql).not.toMatch(/\bTRUNCATE\b/i);
+    expect(sql).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(sql).not.toMatch(/\bALTER\s+TABLE\b/i);
+    expect(sql).toContain('ActivityLog_createdAt_id_idx');
+    expect(sql).toContain('Appointment_scheduledDate_status_idx');
+    expect(sql).toContain('Notification_userId_createdAt_id_idx');
+    expect(sql).toContain('ParentWallet_netUZS_parentId_idx');
+    expect(sql).toContain('Payment_parentId_paidAt_id_idx');
+    expect(sql).toContain('Transaction_occurredAt_createdAt_id_idx');
+  });
 });

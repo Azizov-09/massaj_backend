@@ -374,6 +374,8 @@ model Appointment {
   @@index([serviceId])
   @@index([status])
   @@index([startAt])
+  @@index([scheduledDate, status])
+  @@index([scheduledDate, scheduledLocalTime, startAt, id])
 }
 
 model Attendance {
@@ -460,6 +462,8 @@ model Payment {
   @@index([parentId])
   @@index([childId])
   @@index([paidAt])
+  @@index([paidAt, id])
+  @@index([parentId, paidAt, id])
 }
 
 model Transaction {
@@ -503,6 +507,9 @@ model Transaction {
   @@index([type])
   @@index([direction])
   @@index([createdAt])
+  @@index([occurredAt, createdAt, id])
+  @@index([createdAt, id])
+  @@index([type, direction, occurredAt])
 }
 
 model ParentWallet {
@@ -514,6 +521,8 @@ model ParentWallet {
   parent            Parent   @relation(fields: [parentId], references: [id])
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
+
+  @@index([netUZS, parentId])
 }
 
 model AppointmentBillingState {
@@ -573,6 +582,7 @@ model Notification {
 
   @@index([userId])
   @@index([userId, readAt, createdAt])
+  @@index([userId, createdAt, id])
   @@index([type])
   @@index([priority])
   @@index([readAt])
@@ -672,6 +682,7 @@ model ActivityLog {
   @@index([entity])
   @@index([entityId])
   @@index([createdAt])
+  @@index([createdAt, id])
 }
 
 model Document {
