@@ -1,20 +1,147 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
-import { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
+import { Response } from 'express';
+import { DomainErrorCode } from '../errors/domain-codes';
+import { RequestWithId, resolveOrCreateRequestId } from '../middleware/request-id.middleware';
+
+const STATUS_DEFAULT_CODE: Record<number, string> = {
+  [HttpStatus.BAD_REQUEST]: DomainErrorCode.VALIDATION_ERROR,
+  [HttpStatus.UNAUTHORIZED]: DomainErrorCode.UNAUTHORIZED,
+  [HttpStatus.FORBIDDEN]: DomainErrorCode.FORBIDDEN,
+  [HttpStatus.NOT_FOUND]: DomainErrorCode.NOT_FOUND,
+  [HttpStatus.CONFLICT]: DomainErrorCode.CONFLICT,
+  [HttpStatus.GONE]: DomainErrorCode.GONE,
+};
+
+const STATUS_DEFAULT_MESSAGE: Record<number, string> = {
+  [HttpStatus.BAD_REQUEST]: "So'rov ma'lumotlari noto'g'ri",
+  [HttpStatus.UNAUTHORIZED]: 'Tizimga kirish talab qilinadi',
+  [HttpStatus.FORBIDDEN]: "Ushbu amal uchun ruxsat yo'q",
+  [HttpStatus.NOT_FOUND]: "So'ralgan ma'lumot topilmadi",
+  [HttpStatus.CONFLICT]: "Amalni bajarishda ziddiyat yuz berdi",
+  [HttpStatus.GONE]: "Ushbu yo'l bekor qilingan",
+};
+
+function defaultCodeForStatus(status: number): string {
+  return (
+    STATUS_DEFAULT_CODE[status] ??
+    (status >= 500 ? DomainErrorCode.INTERNAL_ERROR : DomainErrorCode.BAD_REQUEST)
+  );
+}
+
+function defaultUzbekMessageForStatus(status: number): string {
+  return STATUS_DEFAULT_MESSAGE[status] ?? 'Ichki server xatoligi yuz berdi';
+}
+
+function isPgCheckOrConstraintError(exception: unknown): boolean {
+  if (!exception || typeof exception !== 'object') return false;
+  const code = (exception as { code?: unknown }).code;
+  return code === '23514' || code === '23505' || code === '23503' || code === '40001';
+}
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(GlobalExceptionFilter.name);
+
   catch(exception: unknown, host: ArgumentsHost): void {
-    const context = host.switchToHttp(); const response = context.getResponse<Response>(); const request = context.getRequest<Request>();
-    const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
-    const exceptionResponse = exception instanceof HttpException ? exception.getResponse() : undefined;
-    const detail = typeof exceptionResponse === 'object' && exceptionResponse !== null ? exceptionResponse : { message: exceptionResponse ?? 'Internal server error' };
-    if (status >= 500) {
-      this.logger.error(
-        `${request.method} ${request.url} - ${exception instanceof Error ? exception.message : 'Unknown error'}`,
-        exception instanceof Error ? exception.stack : undefined,
-      );
+    const context = host.switchToHttp();
+    const response = context.getResponse<Response>();
+    const request = context.getRequest<RequestWithId>();
+    const requestId = resolveOrCreateRequestId(request);
+    response.setHeader('X-Request-Id', requestId);
+
+    if (exception instanceof HttpException) {
+      const status = exception.getStatus();
+      const rawResponse = exception.getResponse();
+      const obj =
+        typeof rawResponse === 'object' && rawResponse !== null
+          ? (rawResponse as Record<string, unknown>)
+          : null;
+
+      const code =
+        obj && typeof obj.code === 'string' ? obj.code : defaultCodeForStatus(status);
+      const rawMessage =
+        obj && obj.message !== undefined
+          ? obj.message
+          : typeof rawResponse === 'string'
+            ? rawResponse
+            : defaultUzbekMessageForStatus(status);
+
+      const message = Array.isArray(rawMessage)
+        ? "Kiritilgan ma'lumotlar noto'g'ri"
+        : rawMessage;
+
+      const safeBody: Record<string, unknown> = {
+        statusCode: status,
+        code,
+        message,
+        ...(Array.isArray(rawMessage) ? { details: rawMessage } : {}),
+        timestamp: new Date().toISOString(),
+        path: request.url,
+        requestId,
+      };
+      if (obj && typeof obj.field === 'string') {
+        safeBody.field = obj.field;
+      }
+      if (status >= 500) {
+        this.logger.error(
+          `[${requestId}] ${request.method} ${request.url} - ${exception.message}`,
+          exception.stack,
+        );
+      }
+      response.status(status).json(safeBody);
+      return;
     }
-    response.status(status).json({ statusCode: status, timestamp: new Date().toISOString(), path: request.url, ...detail });
+
+    // Never expose Prisma/PostgreSQL SQL, constraint names, or stack traces to clients
+    let status = HttpStatus.INTERNAL_SERVER_ERROR;
+    let code: string = DomainErrorCode.INTERNAL_ERROR;
+    let message = defaultUzbekMessageForStatus(HttpStatus.INTERNAL_SERVER_ERROR);
+
+    if (exception instanceof Prisma.PrismaClientKnownRequestError) {
+      if (exception.code === 'P2002') {
+        status = HttpStatus.CONFLICT;
+        code = DomainErrorCode.CONFLICT;
+        message = 'Takroriy yoki bir-biriga zid yozuv allaqachon mavjud';
+      } else if (exception.code === 'P2003') {
+        status = HttpStatus.BAD_REQUEST;
+        code = DomainErrorCode.DATABASE_CONSTRAINT_CONFLICT;
+        message = "Bog'liq ma'lumot topilmadi yoki cheklov buzildi";
+      } else if (exception.code === 'P2025') {
+        status = HttpStatus.NOT_FOUND;
+        code = DomainErrorCode.NOT_FOUND;
+        message = "So'ralgan yozuv topilmadi";
+      } else if (exception.code === 'P2034') {
+        status = HttpStatus.CONFLICT;
+        code = DomainErrorCode.CONFLICT;
+        message = "Parallel o'zgartirish tufayli amal rad etildi. Qayta urinib ko'ring";
+      } else {
+        status = HttpStatus.BAD_REQUEST;
+        code = DomainErrorCode.DATABASE_CONSTRAINT_CONFLICT;
+        message = "Ma'lumotlar bazasi cheklovi bajarilmadi";
+      }
+    } else if (exception instanceof Prisma.PrismaClientValidationError) {
+      status = HttpStatus.BAD_REQUEST;
+      code = DomainErrorCode.VALIDATION_ERROR;
+      message = "So'rov ma'lumotlari formati noto'g'ri";
+    } else if (isPgCheckOrConstraintError(exception)) {
+      status = HttpStatus.CONFLICT;
+      code = DomainErrorCode.DATABASE_CONSTRAINT_CONFLICT;
+      message = "Ma'lumotlar yaxlitligi cheklovi buzildi";
+    }
+
+    this.logger.error(
+      `[${requestId}] ${request.method} ${request.url} - ${exception instanceof Error ? exception.message : 'Unknown error'}`,
+      exception instanceof Error ? exception.stack : undefined,
+    );
+
+    response.status(status).json({
+      statusCode: status,
+      code,
+      message,
+      timestamp: new Date().toISOString(),
+      path: request.url,
+      requestId,
+    });
   }
 }
