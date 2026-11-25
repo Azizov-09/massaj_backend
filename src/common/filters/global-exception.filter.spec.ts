@@ -1,4 +1,4 @@
-import { ArgumentsHost, BadRequestException, ConflictException } from '@nestjs/common';
+import { ArgumentsHost, BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GlobalExceptionFilter } from './global-exception.filter';
 
@@ -87,6 +87,38 @@ describe('GlobalExceptionFilter', () => {
         message: "Kiritilgan ma'lumotlar noto'g'ri",
         details: ['property price should not exist'],
         requestId: 'req-val-1234',
+      }),
+    );
+  });
+
+  it('preserves 503 SERIALIZATION_RETRY_EXHAUSTED with requestId and maps raw 40P01 deadlocks safely', () => {
+    const filter = new GlobalExceptionFilter();
+    const first = makeHost('req-serial-503');
+    filter.catch(
+      new ServiceUnavailableException({
+        code: 'SERIALIZATION_RETRY_EXHAUSTED',
+        message: 'Retry later',
+      }),
+      first.host,
+    );
+    expect(first.status).toHaveBeenCalledWith(503);
+    expect(first.setHeader).toHaveBeenCalledWith('X-Request-Id', 'req-serial-503');
+    expect(first.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 503,
+        code: 'SERIALIZATION_RETRY_EXHAUSTED',
+        requestId: 'req-serial-503',
+      }),
+    );
+
+    const second = makeHost('req-deadlock-40p01');
+    filter.catch(Object.assign(new Error('deadlock detected on relation'), { code: '40P01' }), second.host);
+    expect(second.status).toHaveBeenCalledWith(409);
+    expect(second.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 409,
+        code: 'DATABASE_CONSTRAINT_CONFLICT',
+        requestId: 'req-deadlock-40p01',
       }),
     );
   });

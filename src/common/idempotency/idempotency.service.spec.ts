@@ -1,6 +1,7 @@
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { IdempotencyStatus, PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { DomainErrorCode } from '../errors/domain-codes';
 import { IdempotencyService } from './idempotency.service';
 import { computeNormalizedRequestHash, runSerializableTx, stableSerialize } from './idempotency.util';
 
@@ -116,7 +117,18 @@ describe('IdempotencyService & util', () => {
         throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
       }),
     } as unknown as PrismaClient;
-    await expect(runSerializableTx(alwaysFail, async () => 'ok')).rejects.toThrow('deadlock detected');
-    expect(attempts).toBe(3);
+    await expect(runSerializableTx(alwaysFail, async () => 'ok')).rejects.toMatchObject({
+      status: 503,
+      response: expect.objectContaining({
+        code: DomainErrorCode.SERIALIZATION_RETRY_EXHAUSTED,
+      }),
+    });
+    await expect(
+      runSerializableTx(alwaysFail, async () => 'ok').catch((err) => {
+        expect(err).toBeInstanceOf(ServiceUnavailableException);
+        throw err;
+      }),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(attempts).toBe(6);
   });
 });

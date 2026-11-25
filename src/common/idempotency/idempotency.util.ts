@@ -1,5 +1,7 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { DomainErrorCode } from '../errors/domain-codes';
 
 const MAX_SERIALIZABLE_ATTEMPTS = 3;
 
@@ -67,8 +69,15 @@ export async function runSerializableTx<T>(
       });
     } catch (error) {
       attempt += 1;
-      if (!isPrismaSerializationFailure(error) || attempt >= maxAttempts) {
+      if (!isPrismaSerializationFailure(error)) {
         throw error;
+      }
+      if (attempt >= maxAttempts) {
+        throw new ServiceUnavailableException({
+          code: DomainErrorCode.SERIALIZATION_RETRY_EXHAUSTED,
+          message:
+            "Parallel tranzaksiyalar ziddiyati tufayli amal vaqtincha rad etildi. Xuddi shu idempotencyKey bilan qayta urinib ko'ring",
+        });
       }
       await sleepWithJitter(attempt);
     }

@@ -11,6 +11,7 @@ const STATUS_DEFAULT_CODE: Record<number, string> = {
   [HttpStatus.NOT_FOUND]: DomainErrorCode.NOT_FOUND,
   [HttpStatus.CONFLICT]: DomainErrorCode.CONFLICT,
   [HttpStatus.GONE]: DomainErrorCode.GONE,
+  [HttpStatus.SERVICE_UNAVAILABLE]: DomainErrorCode.SERVICE_UNAVAILABLE,
 };
 
 const STATUS_DEFAULT_MESSAGE: Record<number, string> = {
@@ -20,6 +21,7 @@ const STATUS_DEFAULT_MESSAGE: Record<number, string> = {
   [HttpStatus.NOT_FOUND]: "So'ralgan ma'lumot topilmadi",
   [HttpStatus.CONFLICT]: "Amalni bajarishda ziddiyat yuz berdi",
   [HttpStatus.GONE]: "Ushbu yo'l bekor qilingan",
+  [HttpStatus.SERVICE_UNAVAILABLE]: "Xizmat vaqtincha band, qayta urinib ko'ring",
 };
 
 function defaultCodeForStatus(status: number): string {
@@ -36,7 +38,13 @@ function defaultUzbekMessageForStatus(status: number): string {
 function isPgCheckOrConstraintError(exception: unknown): boolean {
   if (!exception || typeof exception !== 'object') return false;
   const code = (exception as { code?: unknown }).code;
-  return code === '23514' || code === '23505' || code === '23503' || code === '40001';
+  return (
+    code === '23514' ||
+    code === '23505' ||
+    code === '23503' ||
+    code === '40001' ||
+    code === '40P01'
+  );
 }
 
 @Catch()
