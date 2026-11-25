@@ -539,6 +539,7 @@ model IdempotencyOperation {
   resourceId    String?           @db.Uuid
   result        Json?
   errorCode     String?           @db.VarChar(80)
+  /// Retention hint ONLY for non-financial idempotency records; financial operations MUST NOT be deleted by cleanup jobs.
   expiresAt     DateTime?
   transactions  Transaction[]
   createdAt     DateTime          @default(now())

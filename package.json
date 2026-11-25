@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "jest --config jest.config.cjs --runInBand",
     "test:watch": "jest --watch",
+    "test:integration": "ts-node src/database/run-db-integration.ts",
     "test:e2e": "jest --config ./test/jest-e2e.json --runInBand",
     "test:e2e:isolated": "ts-node src/database/run-isolated-e2e.ts",
     "prisma:generate": "prisma generate",

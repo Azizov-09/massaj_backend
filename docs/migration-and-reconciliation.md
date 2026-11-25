@@ -1,4 +1,12 @@
-# P3a Staging Reconciliation & Migration Audit Guide (READ-ONLY)
+# P3a / P3b Deployment, Reconciliation & Audit Guide
+
+> **Deployment & Migration Policy (MANDATORY):**
+> 1. **Pre-apply backup**: Take a full `pg_dump` snapshot before running any P3 migration on staging or production.
+> 2. **Only `prisma migrate deploy`**: `prisma/schema.prisma` intentionally omits partial unique indexes (`WHERE ...`) and SQL `CHECK` constraints that Prisma schema syntax cannot express natively. **NEVER run `prisma migrate dev` against staging or production** (it will attempt shadow-drift reconciliation and may drop custom constraints). Always run `npx prisma migrate deploy`.
+> 3. **Sequential apply in maintenance mode (no concurrent writes)**: The three P3a migrations (`20261125100000_p3a_expand_tables_and_columns` -> `20261125101000_p3a_relax_legacy_constraints` -> `20261125102000_p3a_partial_uniques_and_checks`) MUST be applied together in sequence during a brief write-free maintenance window because step 2 drops global unique indexes (`Transaction_appointmentId_key`, `Appointment_specialistId_startAt_key`, `Appointment_childId_startAt_key`) immediately before step 3 installs replacement partial unique indexes (`Transaction_appointment_charge_once_key`, `Appointment_*_startAt_active_key`).
+> 4. **No rollback (Forward-fix only)**: Never roll back P3a with destructive `DROP TABLE`/`DROP COLUMN`. If a post-deploy issue occurs, resolve it via a forward additive/corrective migration or application hotfix.
+> 5. **`IdempotencyOperation.expiresAt` retention policy**: `expiresAt` is an optional indexing/TTL hint ONLY for non-financial lookup operations. **Financial operations (`RECORD_PAYMENT`, `REFUND`, `SESSION_CHARGE`, `REVERSE_CHARGE`, `COMMIT_ATTENDANCE`, `TOP_UP`) MUST NEVER be deleted by cleanup jobs**, because ledger rows hold FKs (`idempotencyOperationId`) and permanent audit/replay guarantees depend on keeping them.
+> 6. **`Attendance.appointmentId` uniqueness history**: `Attendance_appointmentId_key` has been enforced since `20261018090000_restore_appointments_and_finance_integrity` (not newly introduced in P3a); legacy rows without `appointmentId` (`NULL`) remain valid alongside 1:1 appointment attendance records.
 
 All SQL queries below are **strictly READ-ONLY** (`SELECT` / `WITH` only). Run them against staging in `psql` or your SQL client **before** running any P3b backfill scripts (`--apply`) and again afterward to reconcile counts and financial totals.
 

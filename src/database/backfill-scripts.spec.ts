@@ -18,6 +18,12 @@ import {
   backfillAssessmentScores,
   parseExactScore1To5,
 } from '../../scripts/backfill-assessment-scores';
+import {
+  backfillAppointmentSchedule,
+  planAppointmentScheduleBackfill,
+  toTashkentCalendarDateUtc,
+} from '../../scripts/backfill-appointment-schedule';
+import { assertP3bIntegrationDatabaseUrl } from './run-db-integration';
 
 describe('Part C Backfill CLI Guards and Reconciliation Docs', () => {
   const baseEnv: NodeJS.ProcessEnv = {
@@ -232,5 +238,109 @@ describe('Part C Backfill CLI Guards and Reconciliation Docs', () => {
     for (const sql of sqlBlocks) {
       expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE)\b/i);
     }
+  });
+
+  describe('backfillAppointmentSchedule', () => {
+    it('computes Asia/Tashkent calendar date and leaves ambiguous 2-guardian appointments in BLOCKED without guessing', async () => {
+      // 2026-10-05T19:30:00Z == 2026-10-06 00:30 Asia/Tashkent
+      expect(toTashkentCalendarDateUtc(new Date('2026-10-05T19:30:00Z')).toISOString()).toBe(
+        '2026-10-06T00:00:00.000Z',
+      );
+
+      const plan = planAppointmentScheduleBackfill(
+        [
+          {
+            id: 'appt-clear',
+            childId: 'child-1',
+            parentId: 'parent-1',
+            startAt: new Date('2026-10-05T19:30:00Z'),
+            scheduledDate: null,
+            timezone: 'Asia/Tashkent',
+          },
+          {
+            id: 'appt-ambiguous',
+            childId: 'child-3',
+            parentId: 'parent-1',
+            startAt: new Date('2026-10-10T10:00:00Z'),
+            scheduledDate: null,
+            timezone: 'Asia/Tashkent',
+          },
+          {
+            id: 'appt-already',
+            childId: 'child-1',
+            parentId: 'parent-1',
+            startAt: new Date('2026-10-11T10:00:00Z'),
+            scheduledDate: new Date('2026-10-11T00:00:00Z'),
+            timezone: 'Asia/Tashkent',
+          },
+        ],
+        [
+          { childId: 'child-1', parentId: 'parent-1', isPrimary: true },
+          { childId: 'child-3', parentId: 'parent-1', isPrimary: false },
+          { childId: 'child-3', parentId: 'parent-2', isPrimary: false },
+        ],
+      );
+
+      expect(plan.updates).toEqual([
+        {
+          appointmentId: 'appt-clear',
+          parentId: 'parent-1',
+          scheduledDate: new Date('2026-10-06T00:00:00.000Z'),
+          timezone: 'Asia/Tashkent',
+        },
+      ]);
+      expect(plan.blocked).toHaveLength(1);
+      expect(plan.blocked[0]?.appointmentId).toBe('appt-ambiguous');
+      expect(plan.skippedAlreadyScheduled).toBe(1);
+
+      const mockPrisma: any = {
+        appointment: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'appt-clear',
+              childId: 'child-1',
+              parentId: 'parent-1',
+              startAt: new Date('2026-10-05T19:30:00Z'),
+              scheduledDate: null,
+              timezone: 'Asia/Tashkent',
+            },
+          ]),
+          update: jest.fn(),
+        },
+        childParent: {
+          findMany: jest.fn().mockResolvedValue([{ childId: 'child-1', parentId: 'parent-1', isPrimary: true }]),
+        },
+        $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
+      };
+
+      const dryRun = await backfillAppointmentSchedule(mockPrisma as PrismaClient, false);
+      expect(dryRun.updatedCount).toBe(1);
+      expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+
+      const applied = await backfillAppointmentSchedule(mockPrisma as PrismaClient, true);
+      expect(applied.updatedCount).toBe(1);
+      expect(mockPrisma.appointment.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('assertP3bIntegrationDatabaseUrl fail-closed guard', () => {
+    it('accepts only exact 127.0.0.1:55432/massaj_p3b_test inline target', () => {
+      expect(
+        assertP3bIntegrationDatabaseUrl('postgresql://postgres:pw@127.0.0.1:55432/massaj_p3b_test'),
+      ).toEqual({
+        databaseUrl: 'postgresql://postgres:pw@127.0.0.1:55432/massaj_p3b_test',
+        host: '127.0.0.1',
+        port: 55432,
+        databaseName: 'massaj_p3b_test',
+      });
+
+      expect(() => assertP3bIntegrationDatabaseUrl(undefined)).toThrow('inline DATABASE_URL is required');
+      expect(() =>
+        assertP3bIntegrationDatabaseUrl('postgresql://postgres:pw@localhost:5432/child_rehab_crm'),
+      ).toThrow('integration target mismatch');
+      expect(() =>
+        assertP3bIntegrationDatabaseUrl('postgresql://postgres:pw@127.0.0.1:55432/massaj_p3b_shadow'),
+      ).toThrow('integration target mismatch');
+    });
   });
 });

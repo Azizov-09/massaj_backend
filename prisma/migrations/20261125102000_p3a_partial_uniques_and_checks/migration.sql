@@ -42,6 +42,10 @@ ALTER TABLE "Transaction" ADD CONSTRAINT "Transaction_amount_max_check" CHECK ("
 ALTER TABLE "Transaction" ADD CONSTRAINT "Transaction_no_self_reversal_check" CHECK (
   "reversesId" IS NULL OR "reversesId" <> "id"
 );
+-- Only SESSION_CHARGE entries use reversesId; payment refunds use paymentId directly.
+ALTER TABLE "Transaction" ADD CONSTRAINT "Transaction_reverses_type_check" CHECK (
+  "reversesId" IS NULL OR "type" = 'SESSION_CHARGE'
+);
 
 -- Active slot partial uniques (ignore CANCELLED or unscheduled NULL startAt appointments).
 CREATE UNIQUE INDEX "Appointment_specialistId_startAt_active_key"

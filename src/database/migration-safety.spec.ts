@@ -108,6 +108,7 @@ describe('clinical migration and Goals removal safety', () => {
 
     expect(checksSql).toContain('Transaction_appointment_charge_once_key');
     expect(checksSql).toContain('Transaction_reversesId_key');
+    expect(checksSql).toContain('Transaction_reverses_type_check');
     expect(checksSql).toContain('Appointment_specialistId_startAt_active_key');
     expect(checksSql).toContain('Appointment_childId_startAt_active_key');
     expect(checksSql).toContain('Transaction_payment_shape_check');
