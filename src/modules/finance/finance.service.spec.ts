@@ -16,6 +16,7 @@ describe('FinanceService (P5 Wallet & Ledger Unit Tests)', () => {
   beforeEach(() => {
     mockPrisma = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn(async (cb: any) => (typeof cb === 'function' ? cb(mockPrisma) : Promise.all(cb))),
       user: { findUnique: jest.fn().mockResolvedValue({ status: UserStatus.ACTIVE, role: Role.SUPER_ADMIN }) },
       centerSettings: { findFirst: jest.fn().mockResolvedValue({ timezone: 'Asia/Tashkent' }) },
@@ -27,7 +28,7 @@ describe('FinanceService (P5 Wallet & Ledger Unit Tests)', () => {
       payment: { findUnique: jest.fn(), create: jest.fn(), findMany: jest.fn(), count: jest.fn() },
       transaction: { findUnique: jest.fn(), create: jest.fn(), findMany: jest.fn(), aggregate: jest.fn(), groupBy: jest.fn().mockResolvedValue([]), count: jest.fn() },
       parentWallet: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]), upsert: jest.fn(), update: jest.fn() },
-      childParent: { findUnique: jest.fn() },
+      childParent: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
       parent: { findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn() },
       child: { findUnique: jest.fn() },
       activityLog: { create: jest.fn().mockResolvedValue({}) },
@@ -172,25 +173,21 @@ describe('FinanceService (P5 Wallet & Ledger Unit Tests)', () => {
   });
 
   describe('allDebtors & ParentMyTransactions', () => {
-    it('lists each indebted parent exactly once even with multiple siblings', async () => {
-      mockPrisma.parentWallet.findMany.mockResolvedValue([
-        { parentId: 'p-1', netUZS: -150_000n },
-        { parentId: 'p-2', netUZS: 400_000n },
-      ]);
-      mockPrisma.parent.findMany.mockResolvedValue([
-        {
-          id: 'p-1',
-          user: { fullName: 'Ali Valiyev', phone: '+998901234567' },
-          children: [
-            { child: { id: 'c-1', firstName: 'Umar', lastName: 'Valiyev' } },
-            { child: { id: 'c-2', firstName: 'Zuhra', lastName: 'Valiyeva' } },
-          ],
-        },
+    it('lists each indebted parent once with bounded meta pagination even with multiple siblings', async () => {
+      mockPrisma.$queryRaw
+        .mockResolvedValueOnce([
+          { parentId: 'p-1', netUZS: '-150000', fullName: 'Ali Valiyev', phone: '+998901234567' },
+        ])
+        .mockResolvedValueOnce([{ total: 1 }]);
+      mockPrisma.childParent.findMany.mockResolvedValue([
+        { parentId: 'p-1', child: { id: 'c-1', firstName: 'Umar', lastName: 'Valiyev' } },
+        { parentId: 'p-1', child: { id: 'c-2', firstName: 'Zuhra', lastName: 'Valiyeva' } },
       ]);
 
-      const debtors = await service.allDebtors();
-      expect(debtors).toHaveLength(1);
-      expect(debtors[0]).toEqual(
+      const debtors = await service.allDebtors(1, 50);
+      expect(debtors.items).toHaveLength(1);
+      expect(debtors.meta).toEqual({ page: 1, limit: 50, total: 1, totalPages: 1 });
+      expect(debtors.items[0]).toEqual(
         expect.objectContaining({
           parentId: 'p-1',
           debt: 150_000,

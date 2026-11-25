@@ -19,9 +19,10 @@ import { IdempotencyService } from '../../common/idempotency/idempotency.service
 import { acquireCanonicalAdvisoryLocks, walletLockKey } from '../../common/idempotency/idempotency.util';
 import { DEFAULT_CENTER_TIMEZONE, parseQueryRangeBound } from '../../common/time/center-time.util';
 import { RequestUser } from '../../common/types/request-user.type';
-import { toSafeMoneyNumber, walletNetToFinancialState } from '../../common/utils/money.util';
+import { walletNetToFinancialState } from '../../common/utils/money.util';
 import { PrismaService } from '../../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { ReportingQueryService } from '../reporting/reporting-query.service';
 import { ParentTransactionsQueryDto, RecordPaymentDto, RefundDto, TopUpWalletDto } from './dto/finance.dto';
 import {
   PAYMENT_SELECT,
@@ -40,13 +41,16 @@ export interface TopUpResultDto {
 @Injectable()
 export class FinanceService {
   private readonly idempotency: IdempotencyService;
+  private readonly reporting: ReportingQueryService;
 
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() idempotency?: IdempotencyService,
+    @Optional() reporting?: ReportingQueryService,
   ) {
     this.idempotency = idempotency ?? new IdempotencyService(prisma);
+    this.reporting = reporting ?? new ReportingQueryService(prisma);
   }
 
   private async authorizeFinancialAdmin(actor: RequestUser | string): Promise<string> {
@@ -575,85 +579,8 @@ export class FinanceService {
     return this.readParentAccount(parentId);
   }
 
-  async allDebtors() {
-    const [wallets, legacyGrouped] = await Promise.all([
-      this.prisma.parentWallet.findMany({
-        select: { parentId: true, netUZS: true },
-      }),
-      this.prisma.transaction.groupBy({
-        by: ['parentId', 'direction'],
-        where: { type: { not: TransactionType.EXPENSE }, parentId: { not: null } },
-        _sum: { amount: true },
-        orderBy: { parentId: 'asc' },
-      }),
-    ]);
-
-    const walletParentIds = new Set(wallets.map((w) => w.parentId));
-    const netByParent = new Map<string, bigint>();
-
-    for (const wallet of wallets) {
-      netByParent.set(wallet.parentId, wallet.netUZS);
-    }
-
-    for (const row of legacyGrouped) {
-      if (!row.parentId || walletParentIds.has(row.parentId)) continue;
-      const amount = BigInt(row._sum?.amount ?? 0);
-      const current = netByParent.get(row.parentId) ?? 0n;
-      netByParent.set(
-        row.parentId,
-        current + (row.direction === TransactionDirection.IN ? amount : -amount),
-      );
-    }
-
-    const debtorRows = Array.from(netByParent.entries())
-      .filter(([, net]) => net < 0n)
-      .map(([parentId, net]) => ({
-        parentId,
-        debt: toSafeMoneyNumber(-net, 'debt'),
-        balance: 0,
-        net: toSafeMoneyNumber(net, 'net'),
-      }))
-      .sort((a, b) => b.debt - a.debt);
-
-    if (debtorRows.length === 0) return [];
-
-    const parents = await this.prisma.parent.findMany({
-      where: { id: { in: debtorRows.map((d) => d.parentId) } },
-      select: {
-        id: true,
-        user: { select: { fullName: true, phone: true } },
-        children: {
-          select: {
-            child: { select: { id: true, firstName: true, lastName: true } },
-          },
-        },
-      },
-    });
-    const parentMap = new Map(parents.map((p) => [p.id, p]));
-
-    return debtorRows.map((d) => {
-      const parent = parentMap.get(d.parentId);
-      const children = (parent?.children ?? []).map(({ child }) => ({
-        id: child.id,
-        firstName: child.firstName,
-        lastName: child.lastName,
-        fullName: `${child.firstName} ${child.lastName}`.trim(),
-      }));
-      return {
-        parentId: d.parentId,
-        debt: d.debt,
-        balance: d.balance,
-        net: d.net,
-        parent: parent
-          ? {
-              id: parent.id,
-              fullName: parent.user.fullName,
-              phone: parent.user.phone,
-            }
-          : null,
-        children,
-      };
-    });
+  async allDebtors(page = 1, limit = 50) {
+    return this.reporting.listPaginatedDebtors(page, limit);
   }
 
   async parentBalance(parentId: string, user: RequestUser): Promise<ParentAccountDto> {

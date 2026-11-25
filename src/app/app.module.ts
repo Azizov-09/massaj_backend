@@ -25,6 +25,7 @@ import { PlatformModule } from '../modules/platform/platform.module';
 import { PortalsModule } from '../modules/portals/portals.module';
 import { AnalyticsModule } from '../modules/analytics/analytics.module';
 import { ReportsModule } from '../modules/reports/reports.module';
+import { ReportingModule } from '../modules/reporting/reporting.module';
 import { AdminsModule } from '../modules/admins/admins.module';
 import { AppointmentsModule } from '../modules/appointments/appointments.module';
 import { ServiceAssignmentsModule } from '../modules/service-assignments/service-assignments.module';
@@ -52,6 +53,7 @@ import { ServiceAssignmentsModule } from '../modules/service-assignments/service
     HealthModule,
     PlatformModule,
     PortalsModule,
+    ReportingModule,
     AnalyticsModule,
     ReportsModule,
     AdminsModule,

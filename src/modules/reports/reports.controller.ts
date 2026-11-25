@@ -1,7 +1,7 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiPropertyOptional, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
-import { IsISO8601, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
+import { Role, TransactionType } from '@prisma/client';
+import { IsEnum, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { ReportsService } from './reports.service';
@@ -32,7 +32,12 @@ class ReportQueryDto {
   @IsUUID()
   childId?: string;
 
-  @ApiPropertyOptional({ description: 'Filter by specific status string' })
+  @ApiPropertyOptional({ enum: TransactionType, description: 'Filter financial report by transaction type' })
+  @IsOptional()
+  @IsEnum(TransactionType)
+  type?: TransactionType;
+
+  @ApiPropertyOptional({ description: 'Filter by specific status string (or transaction type in financial report)' })
   @IsOptional()
   @IsString()
   status?: string;
@@ -40,12 +45,14 @@ class ReportQueryDto {
   @ApiPropertyOptional({ description: 'Page number', default: 1 })
   @IsOptional()
   @Type(() => Number)
+  @IsInt()
   @Min(1)
   page = 1;
 
-  @ApiPropertyOptional({ description: 'Items per page', default: 50 })
+  @ApiPropertyOptional({ description: 'Items per page', default: 50, maximum: 100 })
   @IsOptional()
   @Type(() => Number)
+  @IsInt()
   @Min(1)
   @Max(100)
   limit = 50;

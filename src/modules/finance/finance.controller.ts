@@ -4,7 +4,7 @@ import { Role } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RequestUser } from '../../common/types/request-user.type';
-import { FinanceQueryDto, RecordPaymentDto, RefundDto, TopUpWalletDto } from './dto/finance.dto';
+import { DebtorsQueryDto, FinanceQueryDto, RecordPaymentDto, RefundDto, TopUpWalletDto } from './dto/finance.dto';
 import { FinanceService } from './finance.service';
 
 @ApiTags('Finance')
@@ -81,8 +81,8 @@ export class FinanceController {
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @Get('debtors')
   @ApiOperation({ summary: 'List All Families with Outstanding Debt (once per parent)' })
-  debtors() {
-    return this.finance.allDebtors();
+  debtors(@Query() query: DebtorsQueryDto) {
+    return this.finance.allDebtors(query.page, query.limit);
   }
 
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)

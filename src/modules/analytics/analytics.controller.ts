@@ -56,7 +56,7 @@ export class AnalyticsController {
   @ApiQuery({ name: 'period', required: false, enum: PERIODS })
   @ApiResponse({ status: 200, description: 'Debt analysis.' })
   debt(@Query() query: PeriodQueryDto) {
-    return this.analytics.debt(query.period);
+    return this.analytics.debt(query.period, query.from, query.to);
   }
 
   @Get('attendance')
@@ -64,7 +64,7 @@ export class AnalyticsController {
   @ApiQuery({ name: 'period', required: false, enum: PERIODS })
   @ApiResponse({ status: 200, description: 'Attendance volume and distribution.' })
   attendance(@Query() query: PeriodQueryDto) {
-    return this.analytics.attendance(query.period);
+    return this.analytics.attendance(query.period, query.from, query.to);
   }
 
   @Get('children')
@@ -72,7 +72,7 @@ export class AnalyticsController {
   @ApiQuery({ name: 'period', required: false, enum: PERIODS })
   @ApiResponse({ status: 200, description: 'Children demographics.' })
   children(@Query() query: PeriodQueryDto) {
-    return this.analytics.children(query.period);
+    return this.analytics.children(query.period, query.from, query.to);
   }
 
   @Get('specialists')
