@@ -1,6 +1,8 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
+  AppointmentStatus,
+  AppointmentBillingStatus,
   PrismaClient,
   Role,
   SpecialistStatus,
@@ -10,6 +12,10 @@ import {
 } from '@prisma/client';
 import { assertSafeCliTarget } from '../../scripts/lib/cli-guard';
 import { linkOwnerSpecialist, parseWorkingDaysOption } from '../../scripts/link-owner-specialist';
+import {
+  backfillBillingState,
+  planBillingStateBackfill,
+} from '../../scripts/backfill-billing-state';
 import {
   backfillWalletOpening,
   computeParentWalletSnapshots,
@@ -334,6 +340,132 @@ describe('Part C Backfill CLI Guards and Reconciliation Docs', () => {
       const applied = await backfillAppointmentSchedule(mockPrisma as PrismaClient, true);
       expect(applied.updatedCount).toBe(1);
       expect(mockPrisma.appointment.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('backfillBillingState', () => {
+    it('creates AppointmentBillingState only for unambiguous single active charges and isolates ambiguous rows in BLOCKED', async () => {
+      const t1 = new Date('2026-10-01T10:00:00Z');
+      const t2 = new Date('2026-10-02T10:00:00Z');
+      const plan = planBillingStateBackfill(
+        [
+          { id: 'appt-clear', parentId: 'p1', status: AppointmentStatus.COMPLETED, hasBillingState: false },
+          { id: 'appt-dup', parentId: 'p1', status: AppointmentStatus.COMPLETED, hasBillingState: false },
+          { id: 'appt-cancelled', parentId: 'p1', status: AppointmentStatus.CANCELLED, hasBillingState: false },
+          { id: 'appt-rev-only', parentId: 'p1', status: AppointmentStatus.NO_SHOW, hasBillingState: false },
+          { id: 'appt-existing', parentId: 'p1', status: AppointmentStatus.COMPLETED, hasBillingState: true },
+        ],
+        [
+          {
+            id: 'tx-clear',
+            appointmentId: 'appt-clear',
+            parentId: 'p1',
+            type: TransactionType.SESSION_CHARGE,
+            direction: TransactionDirection.OUT,
+            amount: 150_000,
+            reversesId: null,
+            createdAt: t1,
+          },
+          {
+            id: 'tx-dup-1',
+            appointmentId: 'appt-dup',
+            parentId: 'p1',
+            type: TransactionType.SESSION_CHARGE,
+            direction: TransactionDirection.OUT,
+            amount: 150_000,
+            reversesId: null,
+            createdAt: t1,
+          },
+          {
+            id: 'tx-dup-2',
+            appointmentId: 'appt-dup',
+            parentId: 'p1',
+            type: TransactionType.SESSION_CHARGE,
+            direction: TransactionDirection.OUT,
+            amount: 150_000,
+            reversesId: null,
+            createdAt: t2,
+          },
+          {
+            id: 'tx-cancel',
+            appointmentId: 'appt-cancelled',
+            parentId: 'p1',
+            type: TransactionType.SESSION_CHARGE,
+            direction: TransactionDirection.OUT,
+            amount: 120_000,
+            reversesId: null,
+            createdAt: t1,
+          },
+          {
+            id: 'tx-rev-orig',
+            appointmentId: 'appt-rev-only',
+            parentId: 'p1',
+            type: TransactionType.SESSION_CHARGE,
+            direction: TransactionDirection.OUT,
+            amount: 100_000,
+            reversesId: null,
+            createdAt: t1,
+          },
+          {
+            id: 'tx-rev-in',
+            appointmentId: 'appt-rev-only',
+            parentId: 'p1',
+            type: TransactionType.SESSION_CHARGE,
+            direction: TransactionDirection.IN,
+            amount: 100_000,
+            reversesId: 'tx-rev-orig',
+            createdAt: t2,
+          },
+        ],
+      );
+
+      expect(plan.creates).toEqual([
+        {
+          appointmentId: 'appt-clear',
+          status: AppointmentBillingStatus.CHARGED,
+          activeChargeTransactionId: 'tx-clear',
+          lastTransactionId: 'tx-clear',
+          chargedAmount: 150_000,
+        },
+      ]);
+      expect(plan.skippedExisting).toBe(1);
+      expect(plan.blocked.map((b) => b.appointmentId)).toEqual(['appt-dup', 'appt-cancelled', 'appt-rev-only']);
+
+      const mockPrisma: any = {
+        appointment: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'appt-clear', parentId: 'p1', status: AppointmentStatus.COMPLETED, billingState: null },
+          ]),
+        },
+        transaction: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'tx-clear',
+              appointmentId: 'appt-clear',
+              parentId: 'p1',
+              type: TransactionType.SESSION_CHARGE,
+              direction: TransactionDirection.OUT,
+              amount: 150_000,
+              reversesId: null,
+              createdAt: t1,
+            },
+          ]),
+        },
+        appointmentBillingState: {
+          findUnique: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({ id: 'bs-1' }),
+        },
+        $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
+      };
+
+      const dryRun = await backfillBillingState(mockPrisma as PrismaClient, false);
+      expect(dryRun.plannedCreates).toBe(1);
+      expect(dryRun.created).toBe(0);
+      expect(mockPrisma.appointmentBillingState.create).not.toHaveBeenCalled();
+
+      const applied = await backfillBillingState(mockPrisma as PrismaClient, true);
+      expect(applied.created).toBe(1);
+      expect(mockPrisma.appointmentBillingState.create).toHaveBeenCalledTimes(1);
     });
   });
 

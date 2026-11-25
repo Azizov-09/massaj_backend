@@ -190,6 +190,7 @@ describe('AttendanceCommitService (unit)', () => {
         })),
       },
       transaction: {
+        findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 'tx-new' }),
         groupBy: jest.fn().mockResolvedValue([]),
       },
@@ -311,5 +312,22 @@ describe('AttendanceCommitService (unit)', () => {
     expect(ConflictException).toBeDefined();
     expect(TransactionType.SESSION_CHARGE).toBeDefined();
     expect(TransactionDirection.OUT).toBeDefined();
+  });
+
+  it('rejects UNMARKED->PRESENT with 409 LEGACY_CHARGE_EXISTS when an unreversed SESSION_CHARGE exists without billingState', async () => {
+    const { service, tx } = setup({ billingStatus: undefined });
+    tx.transaction.findFirst.mockResolvedValueOnce({ id: 'legacy-charge-1' });
+
+    await expect(
+      service.commit(
+        IDS.appointment,
+        { status: 'PRESENT', expectedVersion: 0, idempotencyKey: 'legacy-charge-key-1' },
+        owner,
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'LEGACY_CHARGE_EXISTS' }),
+    });
+    expect(tx.transaction.create).not.toHaveBeenCalled();
   });
 });

@@ -260,6 +260,25 @@ export class AttendanceCommitService {
             nextOutcome === 'PRESENT' ? AppointmentStatus.COMPLETED : AppointmentStatus.NO_SHOW;
         } else if (nextOutcome === 'PRESENT') {
           // UNMARKED -> PRESENT or ABSENT -> PRESENT
+          if (prevOutcome === null) {
+            const legacyUnreversedCharge = await tx.transaction.findFirst({
+              where: {
+                appointmentId: appointment.id,
+                type: TransactionType.SESSION_CHARGE,
+                direction: TransactionDirection.OUT,
+                reversesId: null,
+                reversedBy: { none: {} },
+              },
+              select: { id: true },
+            });
+            if (legacyUnreversedCharge) {
+              throw new ConflictException({
+                code: DomainErrorCode.LEGACY_CHARGE_EXISTS,
+                message:
+                  "Ushbu qabul uchun avvalgi yopilmagan to'lov yechimi (legacy charge) mavjud; ikki marta yechim oldini olindi",
+              });
+            }
+          }
           if (prevOutcome === 'ABSENT') {
             const activeReplacements = await tx.appointment.count({
               where: {
