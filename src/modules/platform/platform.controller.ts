@@ -1,10 +1,10 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RequestUser } from '../../common/types/request-user.type';
-import { CreateDocumentDto, RecordConsentDto, UpdateConsentDto, UpdateSettingsDto } from './dto/platform.dto';
+import { ActivityLogQueryDto, CreateDocumentDto, RecordConsentDto, UpdateConsentDto, UpdateSettingsDto } from './dto/platform.dto';
 import { PlatformService } from './platform.service';
 
 @ApiTags('Platform')
@@ -83,10 +83,8 @@ export class PlatformController {
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @Get('activity-logs')
   @ApiOperation({ summary: 'Query Audit / Activity Logs' })
-  @ApiQuery({ name: 'page', required: false })
-  @ApiQuery({ name: 'limit', required: false })
   @ApiResponse({ status: 200, description: 'Paginated audit trail.' })
-  logs(@Query('page') page = 1, @Query('limit') limit = 20) {
-    return this.platform.activityLogs(Number(page), Math.min(100, Number(limit)));
+  logs(@Query() query: ActivityLogQueryDto) {
+    return this.platform.activityLogs(query);
   }
 }

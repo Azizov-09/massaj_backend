@@ -249,45 +249,86 @@ describe('NotificationsService (Preferences & Deduplication)', () => {
       );
     });
 
-    it('presents explicit recipientUserId equal to User.id across notification queries', async () => {
+    it('presents explicit recipientUserId, lowercase type, isRead, relatedEntity, and real DB unreadCount in listForUser', async () => {
       mockPrisma.notification.findMany.mockResolvedValue([
-        { id: 'n-1', userId: 'user-10', title: 'Alert', message: 'Text', deliveries: [] },
+        {
+          id: 'n-1',
+          userId: 'user-10',
+          type: NotificationType.PAYMENT,
+          title: 'Alert',
+          message: 'Text',
+          relatedEntity: 'Payment',
+          relatedEntityId: 'pay-10',
+          readAt: null,
+          createdAt: new Date('2026-11-25T10:00:00.000Z'),
+          deliveries: [],
+        },
       ]);
-      mockPrisma.notification.count.mockResolvedValue(1);
+      mockPrisma.notification.count
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(1);
 
-      const list = await service.listForUser('user-10', 1, 20);
+      const list = await service.listForUser('user-10', 1, 200);
       expect(mockPrisma.notification.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { userId: 'user-10' } }),
+        expect.objectContaining({
+          where: { userId: 'user-10' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 100,
+        }),
       );
+      expect(list.unreadCount).toBe(1);
+      expect(list.meta.limit).toBe(100);
       expect(list.items[0]).toEqual(
-        expect.objectContaining({ id: 'n-1', userId: 'user-10', recipientUserId: 'user-10' }),
+        expect.objectContaining({
+          id: 'n-1',
+          userId: 'user-10',
+          recipientUserId: 'user-10',
+          type: 'payment',
+          isRead: false,
+          relatedEntity: { type: 'Payment', id: 'pay-10' },
+          relatedEntityId: 'pay-10',
+          createdAt: '2026-11-25T10:00:00.000Z',
+        }),
       );
     });
 
-    it('safely maps legacy ANNOUNCEMENT notifications to SYSTEM in listForUser and getOne without failing', async () => {
+    it('safely maps legacy ANNOUNCEMENT notifications to lowercase system without failing and supports markUnread', async () => {
       const legacyRow = {
         id: 'legacy-ann-1',
         userId: 'user-10',
         type: NotificationType.ANNOUNCEMENT,
         title: 'Legacy Notice',
         message: 'Center announcement',
+        relatedEntity: null,
+        relatedEntityId: null,
+        readAt: new Date('2026-11-25T11:00:00.000Z'),
+        createdAt: new Date('2026-11-25T10:00:00.000Z'),
         deliveries: [],
       };
       mockPrisma.notification.findMany.mockResolvedValue([legacyRow]);
-      mockPrisma.notification.count.mockResolvedValue(1);
+      mockPrisma.notification.count
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(0);
       mockPrisma.notification.findFirst.mockResolvedValue(legacyRow);
+      mockPrisma.notification.update.mockResolvedValue({ ...legacyRow, readAt: null });
 
       const list = await service.listForUser('user-10', 1, 20);
       const single = await service.getOne('legacy-ann-1', 'user-10');
+      const unread = await service.markUnread('legacy-ann-1', 'user-10');
 
+      expect(list.unreadCount).toBe(0);
       expect(list.items[0]).toEqual(
         expect.objectContaining({
-          type: NotificationType.SYSTEM,
+          type: 'system',
+          isRead: true,
+          relatedEntity: null,
           recipientUserId: 'user-10',
         }),
       );
-      expect(single.type).toBe(NotificationType.SYSTEM);
-      expect(single.recipientUserId).toBe('user-10');
+      expect(single.type).toBe('system');
+      expect(single.isRead).toBe(true);
+      expect(unread.isRead).toBe(false);
+      expect(unread.readAt).toBeNull();
     });
 
     it('reads and updates preferences without announcementInApp/announcementSms fields', async () => {

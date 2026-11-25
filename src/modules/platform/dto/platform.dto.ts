@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ConsentType } from '@prisma/client';
+import { Type } from 'class-transformer';
 import { IsBoolean, IsEnum, IsInt, IsObject, IsOptional, IsString, IsUUID, Length, Max, Min } from 'class-validator';
 
 export class RecordConsentDto {
@@ -90,4 +91,33 @@ export class UpdateSettingsDto {
   @IsOptional()
   @IsObject()
   notificationSettings?: Record<string, unknown>;
+}
+
+export class ActivityLogQueryDto {
+  @ApiPropertyOptional({ description: 'Page number', default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page = 1;
+
+  @ApiPropertyOptional({ description: 'Items per page (max 100)', default: 20, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit = 20;
+
+  @ApiPropertyOptional({ description: 'Filter by entity name' })
+  @IsOptional()
+  @IsString()
+  @Length(1, 80)
+  entity?: string;
+
+  @ApiPropertyOptional({ description: 'Filter by action name' })
+  @IsOptional()
+  @IsString()
+  @Length(1, 120)
+  action?: string;
 }

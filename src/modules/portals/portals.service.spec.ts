@@ -1,23 +1,32 @@
-import { ConflictException } from '@nestjs/common';
-import { ChildStatus, Gender } from '@prisma/client';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ChildStatus, Gender, Role } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { FinanceService } from '../finance/finance.service';
 import { PortalsService } from './portals.service';
 
-describe('PortalsService (AUD-08 Flat Child Presenter)', () => {
+describe('PortalsService (P6 Paginated Parent Portal & Scoping)', () => {
   let service: PortalsService;
   let prisma: any;
+  let finance: any;
 
   beforeEach(() => {
     prisma = {
-      childParent: { findMany: jest.fn() },
-      parent: { findUnique: jest.fn() },
-      specialist: { findUnique: jest.fn() },
+      $transaction: jest.fn(async (ops: any[]) => Promise.all(ops)),
+      parent: { findUnique: jest.fn().mockResolvedValue({ id: 'parent-1' }) },
+      childParent: { findMany: jest.fn(), count: jest.fn() },
+      assessment: { findMany: jest.fn(), count: jest.fn() },
+      attendance: { findMany: jest.fn(), count: jest.fn() },
+      progressEntry: { findMany: jest.fn(), count: jest.fn() },
     };
-    service = new PortalsService(prisma as PrismaService, {} as FinanceService);
+    finance = {
+      payments: jest.fn().mockResolvedValue({ items: [], meta: { page: 1, limit: 50, total: 0, totalPages: 0 } }),
+      stateForParent: jest.fn().mockResolvedValue({ parentId: 'parent-1', net: 50_000, balance: 50_000, debt: 0 }),
+      parentMyTransactions: jest.fn(),
+    };
+    service = new PortalsService(prisma as PrismaService, finance as FinanceService);
   });
 
-  it('presents parent children as flat Child DTO with explicit childId, parentId, childParentId (never ChildParent.id as id)', async () => {
+  it('presents paginated flat Child DTO scoped by Parent.id with limit <= 100 clamping', async () => {
     const now = new Date('2026-10-01T10:00:00.000Z');
     prisma.childParent.findMany.mockResolvedValue([
       {
@@ -41,11 +50,19 @@ describe('PortalsService (AUD-08 Flat Child Presenter)', () => {
         },
       },
     ]);
+    prisma.childParent.count.mockResolvedValue(1);
 
-    const rows = await service.parentChildren('parent-user-1');
+    const res = await service.parentChildren('parent-user-1', 1, 250);
 
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual(
+    expect(prisma.childParent.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { parentId: 'parent-1' },
+        orderBy: [{ child: { createdAt: 'desc' } }, { id: 'desc' }],
+        take: 100,
+      }),
+    );
+    expect(res.meta).toEqual({ page: 1, limit: 100, total: 1, totalPages: 1 });
+    expect(res.items[0]).toEqual(
       expect.objectContaining({
         id: 'child-1',
         childId: 'child-1',
@@ -55,7 +72,71 @@ describe('PortalsService (AUD-08 Flat Child Presenter)', () => {
         fullName: 'Asilbek Aliyev',
       }),
     );
-    expect(rows[0]!.id).not.toBe('cp-join-1');
+    expect(res.items[0]!.id).not.toBe('cp-join-1');
+  });
+
+  it('scopes my-payments strictly to authenticated Parent.id (no co-guardian payment leak)', async () => {
+    await service.parentPayments('parent-user-1', { page: 2, limit: 150 });
+    expect(finance.payments).toHaveBeenCalledWith('parent-1', undefined, 2, 100, undefined, undefined);
+  });
+
+  it('returns null assessment scores and recordedBy string across portal assessments/progress pagination', async () => {
+    const now = new Date('2026-11-01T10:00:00.000Z');
+    prisma.assessment.findMany.mockResolvedValue([
+      {
+        id: 'assess-1',
+        childId: 'child-1',
+        specialistId: 'spec-1',
+        movement: 'Good',
+        coordination: null,
+        flexibility: null,
+        activityTolerance: null,
+        sessionResponse: null,
+        movementScore: null,
+        coordinationScore: null,
+        flexibilityScore: null,
+        activityToleranceScore: null,
+        sessionResponseScore: null,
+        professionalObservation: 'Steady',
+        assessedAt: now,
+        createdAt: now,
+        updatedAt: now,
+        child: { id: 'child-1', firstName: 'Asilbek', lastName: 'Aliyev' },
+        specialist: { id: 'spec-1', user: { fullName: 'Dr. Owner' } },
+      },
+    ]);
+    prisma.assessment.count.mockResolvedValue(1);
+
+    const assessRes = await service.parentAssessments('parent-user-1', 1, 20);
+    expect(assessRes.items[0]?.movementScore).toBeNull();
+    expect(assessRes.items[0]?.legacyText.movement).toBe('Good');
+
+    prisma.progressEntry.findMany.mockResolvedValue([
+      {
+        id: 'prog-1',
+        childId: 'child-1',
+        specialistId: 'spec-1',
+        createdById: 'admin-1',
+        title: 'Milestone',
+        description: 'Done',
+        occurredAt: now,
+        createdAt: now,
+        updatedAt: now,
+        child: { id: 'child-1', firstName: 'Asilbek', lastName: 'Aliyev' },
+        specialist: { id: 'spec-1', user: { fullName: 'Dr. Owner' } },
+        createdBy: { id: 'admin-1', fullName: 'Admin User', role: Role.ADMIN },
+      },
+    ]);
+    prisma.progressEntry.count.mockResolvedValue(1);
+
+    const progRes = await service.parentProgress('parent-user-1', 1, 20);
+    expect(progRes.items[0]?.recordedBy).toBe('Admin User');
+    expect(progRes.items[0]?.authorUserId).toBe('admin-1');
+  });
+
+  it('throws NotFoundException when authenticated user has no Parent profile', async () => {
+    prisma.parent.findUnique.mockResolvedValue(null);
+    await expect(service.parentState('no-parent')).rejects.toThrow(NotFoundException);
   });
 
   it('throws ConflictException when multiple guardians exist without a designated primary guardian', async () => {
@@ -85,6 +166,7 @@ describe('PortalsService (AUD-08 Flat Child Presenter)', () => {
         },
       },
     ]);
+    prisma.childParent.count.mockResolvedValue(1);
 
     await expect(service.parentChildren('parent-user-1')).rejects.toThrow(ConflictException);
   });
@@ -116,6 +198,7 @@ describe('PortalsService (AUD-08 Flat Child Presenter)', () => {
         },
       },
     ]);
+    prisma.childParent.count.mockResolvedValue(1);
 
     await expect(service.parentChildren('parent-user-1')).rejects.toThrow(ConflictException);
   });

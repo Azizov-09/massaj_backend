@@ -1,6 +1,5 @@
 import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import {
-  Notification,
   NotificationChannel,
   NotificationDeliveryStatus,
   NotificationPriority,
@@ -25,6 +24,25 @@ export interface CreateNotificationInput {
   allowSms?: boolean;
 }
 
+export interface PresentedNotificationDto {
+  id: string;
+  userId: string;
+  recipientUserId: string;
+  type: string;
+  priority: NotificationPriority;
+  title: string;
+  message: string;
+  isRead: boolean;
+  readAt: string | null;
+  relatedEntity: { type: string; id: string | null } | null;
+  relatedEntityType: string | null;
+  relatedEntityId: string | null;
+  dedupeKey: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  deliveries?: Array<{ channel: NotificationChannel; status: NotificationDeliveryStatus; sentAt?: Date | null }>;
+}
+
 @Injectable()
 export class NotificationsService {
   constructor(
@@ -40,8 +58,7 @@ export class NotificationsService {
   async create(
     input: CreateNotificationInput,
     tx: Prisma.TransactionClient = this.prisma,
-  ): Promise<Notification | undefined> {
-    // Idempotency — skip if already created with same dedupeKey
+  ): Promise<PresentedNotificationDto | undefined> {
     if (input.dedupeKey) {
       const existing = await tx.notification.findUnique({
         where: { dedupeKey: input.dedupeKey },
@@ -63,14 +80,11 @@ export class NotificationsService {
       },
     });
 
-    // Only broadcast immediately if NOT running inside an external transaction.
-    // If inside a transaction, callers invoke emitRealtimeNotification post-commit to prevent rollback leaks.
     const presented = this.presentNotification(notification);
     if (tx === this.prisma) {
       this.realtime?.emitToUser(input.userId, 'notification:new', presented);
     }
 
-    // Queue SMS delivery if allowed and preference permits
     if (input.allowSms && (await this.allowsSms(input.userId, input.type, tx))) {
       await tx.notificationDelivery.create({
         data: {
@@ -96,24 +110,35 @@ export class NotificationsService {
     this.realtime?.emitToUser(recipientUserId, 'notification:new', notification);
   }
 
-  async listForUser(recipientUserId: string, page: number, limit: number) {
-    const [items, total] = await this.prisma.$transaction([
+  async listForUser(recipientUserId: string, page = 1, limit = 20) {
+    const safePage = Math.max(1, Math.trunc(page));
+    const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit)));
+
+    const [items, total, unreadCount] = await this.prisma.$transaction([
       this.prisma.notification.findMany({
         where: { userId: recipientUserId },
         include: { deliveries: { select: { channel: true, status: true } } },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
       }),
       this.prisma.notification.count({ where: { userId: recipientUserId } }),
+      this.prisma.notification.count({ where: { userId: recipientUserId, readAt: null } }),
     ]);
+
     return {
       items: items.map((item) => this.presentNotification(item)),
-      meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      meta: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.ceil(total / safeLimit),
+      },
+      unreadCount,
     };
   }
 
-  async getOne(id: string, recipientUserId: string) {
+  async getOne(id: string, recipientUserId: string): Promise<PresentedNotificationDto> {
     const notification = await this.prisma.notification.findFirst({
       where: { id, userId: recipientUserId },
       include: { deliveries: { select: { channel: true, status: true, sentAt: true } } },
@@ -127,10 +152,23 @@ export class NotificationsService {
     return { count };
   }
 
-  async markRead(id: string, recipientUserId: string) {
+  async markRead(id: string, recipientUserId: string): Promise<PresentedNotificationDto> {
     const item = await this.prisma.notification.findFirst({ where: { id, userId: recipientUserId } });
     if (!item) throw new NotFoundException('Notification not found');
-    const updated = await this.prisma.notification.update({ where: { id }, data: { readAt: item.readAt ?? new Date() } });
+    const updated = await this.prisma.notification.update({
+      where: { id },
+      data: { readAt: item.readAt ?? new Date() },
+    });
+    return this.presentNotification(updated);
+  }
+
+  async markUnread(id: string, recipientUserId: string): Promise<PresentedNotificationDto> {
+    const item = await this.prisma.notification.findFirst({ where: { id, userId: recipientUserId } });
+    if (!item) throw new NotFoundException('Notification not found');
+    const updated = await this.prisma.notification.update({
+      where: { id },
+      data: { readAt: null },
+    });
     return this.presentNotification(updated);
   }
 
@@ -156,17 +194,65 @@ export class NotificationsService {
     });
   }
 
-  private presentNotification<T extends { userId: string; type?: NotificationType }>(
-    notification: T,
-  ): T & { recipientUserId: string } {
-    const type =
-      notification.type === NotificationType.ANNOUNCEMENT
-        ? NotificationType.SYSTEM
-        : notification.type;
+  private presentNotification<
+    T extends {
+      id: string;
+      userId: string;
+      type?: NotificationType;
+      priority?: NotificationPriority;
+      title?: string;
+      message?: string;
+      relatedEntity?: string | null;
+      relatedEntityId?: string | null;
+      dedupeKey?: string | null;
+      readAt?: Date | string | null;
+      createdAt?: Date | string;
+      updatedAt?: Date | string;
+      deliveries?: Array<{ channel: NotificationChannel; status: NotificationDeliveryStatus; sentAt?: Date | null }>;
+    },
+  >(notification: T): PresentedNotificationDto {
+    const rawType = notification.type ?? NotificationType.SYSTEM;
+    const canonicalEnum =
+      rawType === NotificationType.ANNOUNCEMENT ? NotificationType.SYSTEM : rawType;
+    const lowercaseType = canonicalEnum.toLowerCase();
+
+    const readAtIso =
+      notification.readAt instanceof Date
+        ? notification.readAt.toISOString()
+        : (notification.readAt ?? null);
+    const createdAtIso =
+      notification.createdAt instanceof Date
+        ? notification.createdAt.toISOString()
+        : (notification.createdAt ?? null);
+    const updatedAtIso =
+      notification.updatedAt instanceof Date
+        ? notification.updatedAt.toISOString()
+        : (notification.updatedAt ?? null);
+
+    const relatedEntityType = notification.relatedEntity ?? null;
+    const relatedEntityId = notification.relatedEntityId ?? null;
+    const relatedEntity =
+      relatedEntityType || relatedEntityId
+        ? { type: relatedEntityType ?? 'Unknown', id: relatedEntityId }
+        : null;
+
     return {
-      ...notification,
-      ...(type !== undefined ? { type } : {}),
+      id: notification.id,
+      userId: notification.userId,
       recipientUserId: notification.userId,
+      type: lowercaseType,
+      priority: notification.priority ?? NotificationPriority.NORMAL,
+      title: notification.title ?? '',
+      message: notification.message ?? '',
+      isRead: readAtIso !== null,
+      readAt: readAtIso,
+      relatedEntity,
+      relatedEntityType,
+      relatedEntityId,
+      dedupeKey: notification.dedupeKey ?? null,
+      createdAt: createdAtIso,
+      updatedAt: updatedAtIso,
+      ...(notification.deliveries !== undefined ? { deliveries: notification.deliveries } : {}),
     };
   }
 

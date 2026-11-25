@@ -66,6 +66,14 @@ export class NotificationsController {
     return this.notifications.markRead(id, user.id);
   }
 
+  @Patch('notifications/:id/unread')
+  @ApiOperation({ summary: 'Mark Notification As Unread' })
+  @ApiParam({ name: 'id', description: 'Notification UUID' })
+  @ApiResponse({ status: 200, description: 'Notification marked as unread.' })
+  unread(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser) {
+    return this.notifications.markUnread(id, user.id);
+  }
+
   @Patch('notifications/read-all')
   @ApiOperation({ summary: 'Mark All Notifications As Read' })
   @ApiResponse({ status: 200, description: 'All notifications marked as read.' })
