@@ -1,0 +1,236 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import {
+  PrismaClient,
+  Role,
+  SpecialistStatus,
+  TransactionDirection,
+  TransactionType,
+  UserStatus,
+} from '@prisma/client';
+import { assertSafeCliTarget } from '../../scripts/lib/cli-guard';
+import { linkOwnerSpecialist, parseWorkingDaysOption } from '../../scripts/link-owner-specialist';
+import {
+  backfillWalletOpening,
+  computeParentWalletSnapshots,
+} from '../../scripts/backfill-wallet-opening';
+import {
+  backfillAssessmentScores,
+  parseExactScore1To5,
+} from '../../scripts/backfill-assessment-scores';
+
+describe('Part C Backfill CLI Guards and Reconciliation Docs', () => {
+  const baseEnv: NodeJS.ProcessEnv = {
+    NODE_ENV: 'development',
+    DATABASE_URL: 'postgresql://postgres:secret@localhost:5432/massaj_staging',
+  };
+
+  describe('CLI target safety guard (assertSafeCliTarget)', () => {
+    it('defaults to dry-run and accepts matching --confirm-db and --confirm-host', () => {
+      const cfg = assertSafeCliTarget(
+        ['--confirm-db=massaj_staging', '--confirm-host=localhost'],
+        baseEnv,
+      );
+      expect(cfg.dryRun).toBe(true);
+      expect(cfg.apply).toBe(false);
+      expect(cfg.databaseName).toBe('massaj_staging');
+      expect(cfg.host).toBe('localhost');
+    });
+
+    it('rejects production NODE_ENV, production DB/host names, mismatched confirmations, and conflicting flags', () => {
+      expect(() =>
+        assertSafeCliTarget(['--confirm-db=massaj_staging', '--confirm-host=localhost'], {
+          ...baseEnv,
+          NODE_ENV: 'production',
+        }),
+      ).toThrow('production');
+
+      expect(() =>
+        assertSafeCliTarget(['--confirm-db=massaj_prod', '--confirm-host=localhost'], {
+          ...baseEnv,
+          DATABASE_URL: 'postgresql://postgres:secret@localhost:5432/massaj_prod',
+        }),
+      ).toThrow('production safety guard');
+
+      expect(() =>
+        assertSafeCliTarget(['--confirm-db=wrong_db', '--confirm-host=localhost'], baseEnv),
+      ).toThrow('Database confirmation mismatch');
+
+      expect(() =>
+        assertSafeCliTarget(['--confirm-db=massaj_staging', '--confirm-host=remote'], baseEnv),
+      ).toThrow('Host confirmation mismatch');
+
+      expect(() =>
+        assertSafeCliTarget(
+          ['--apply', '--dry-run', '--confirm-db=massaj_staging', '--confirm-host=localhost'],
+          baseEnv,
+        ),
+      ).toThrow('Cannot pass both --apply and --dry-run');
+    });
+  });
+
+  describe('linkOwnerSpecialist', () => {
+    it('looks up strictly by ownerUserId, blocks missing specialization, and is idempotent when linked', async () => {
+      const mockPrisma: any = {
+        user: { findUnique: jest.fn() },
+        specialist: { findUnique: jest.fn(), create: jest.fn() },
+        activityLog: { create: jest.fn() },
+        $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
+      };
+
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: '10000000-0000-4000-8000-000000000001',
+        fullName: 'Owner',
+        role: Role.SUPER_ADMIN,
+        status: UserStatus.ACTIVE,
+      });
+      mockPrisma.specialist.findUnique.mockResolvedValue(null);
+
+      const blocked = await linkOwnerSpecialist(mockPrisma as PrismaClient, {
+        ownerUserId: '10000000-0000-4000-8000-000000000001',
+        specialization: undefined,
+        experienceYears: 0,
+        workingDays: [1, 2, 3, 4, 5],
+        apply: true,
+      });
+      expect(blocked.status).toBe('BLOCKED');
+      expect(mockPrisma.specialist.create).not.toHaveBeenCalled();
+
+      mockPrisma.specialist.findUnique.mockResolvedValue({
+        id: '30000000-0000-4000-8000-000000000001',
+        specialization: 'Pediatrics',
+        status: SpecialistStatus.ACTIVE,
+      });
+      const alreadyLinked = await linkOwnerSpecialist(mockPrisma as PrismaClient, {
+        ownerUserId: '10000000-0000-4000-8000-000000000001',
+        specialization: 'Pediatrics',
+        experienceYears: 5,
+        workingDays: [1, 2, 3, 4, 5],
+        apply: true,
+      });
+      expect(alreadyLinked.status).toBe('ALREADY_LINKED');
+      expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({
+        where: { id: '10000000-0000-4000-8000-000000000001' },
+        select: { id: true, fullName: true, role: true, status: true },
+      });
+    });
+
+    it('validates ISO workingDays 1..7 for Specialist.workingDays', () => {
+      expect(parseWorkingDaysOption(undefined)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(parseWorkingDaysOption('5,1,3,1')).toEqual([1, 3, 5]);
+      expect(() => parseWorkingDaysOption('0,1')).toThrow('between 1 and 7');
+    });
+  });
+
+  describe('backfillWalletOpening', () => {
+    it('computes netUZS solely from ledger transactions without double-counting and blocks on Payment mismatch', async () => {
+      const snapshot = computeParentWalletSnapshots(
+        ['p1', 'p2'],
+        [
+          {
+            id: 'tx-1',
+            parentId: 'p1',
+            type: TransactionType.PAYMENT,
+            direction: TransactionDirection.IN,
+            amount: 500_000,
+            createdAt: new Date('2026-10-01T00:00:00Z'),
+          },
+          {
+            id: 'tx-2',
+            parentId: 'p1',
+            type: TransactionType.SESSION_CHARGE,
+            direction: TransactionDirection.OUT,
+            amount: 150_000,
+            createdAt: new Date('2026-10-02T00:00:00Z'),
+          },
+          {
+            id: 'tx-exp',
+            parentId: 'p1',
+            type: TransactionType.EXPENSE,
+            direction: TransactionDirection.OUT,
+            amount: 99_000,
+            createdAt: new Date('2026-10-03T00:00:00Z'),
+          },
+        ],
+        [{ parentId: 'p1', netUZS: 500_000n, lastTransactionId: 'tx-1' }],
+      );
+
+      expect(snapshot.beforeTotalNetUZS).toBe(500_000n);
+      expect(snapshot.afterTotalNetUZS).toBe(350_000n);
+      expect(snapshot.items[0]).toEqual({
+        parentId: 'p1',
+        beforeNetUZS: '500000',
+        afterNetUZS: '350000',
+        deltaUZS: '-150000',
+        transactionCount: 2,
+        lastTransactionId: 'tx-2',
+        action: 'UPDATE',
+      });
+      expect(snapshot.items[1]).toEqual({
+        parentId: 'p2',
+        beforeNetUZS: null,
+        afterNetUZS: '0',
+        deltaUZS: '0',
+        transactionCount: 0,
+        lastTransactionId: null,
+        action: 'CREATE',
+      });
+
+      const mockPrisma: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ paymentId: 'bad-pay-1' }]),
+      };
+      await expect(backfillWalletOpening(mockPrisma as PrismaClient, false)).rejects.toThrow(
+        'BLOCKED: Payment <-> PAYMENT ledger mismatch',
+      );
+    });
+  });
+
+  describe('backfillAssessmentScores', () => {
+    it('converts only exact "1".."5" strings and treats prose/ambiguous strings as unknown', async () => {
+      expect(parseExactScore1To5(' 4 ')).toBe(4);
+      expect(parseExactScore1To5('1')).toBe(1);
+      expect(parseExactScore1To5('5')).toBe(5);
+      expect(parseExactScore1To5('4/5')).toBeNull();
+      expect(parseExactScore1To5('0')).toBeNull();
+      expect(parseExactScore1To5('6')).toBeNull();
+      expect(parseExactScore1To5('Yaxshi dinamika')).toBeNull();
+
+      const mockPrisma: any = {
+        assessment: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'asmt-1',
+              movement: '4',
+              coordination: 'Good progress',
+              flexibility: null,
+              activityTolerance: '5',
+              sessionResponse: '3/5',
+              movementScore: null,
+              coordinationScore: null,
+              flexibilityScore: null,
+              activityToleranceScore: null,
+              sessionResponseScore: null,
+            },
+          ]),
+          update: jest.fn(),
+        },
+        $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
+      };
+
+      const dryRunResult = await backfillAssessmentScores(mockPrisma as PrismaClient, false);
+      expect(dryRunResult.rowsWithExactScores).toBe(1);
+      expect(dryRunResult.convertedFields).toBe(2);
+      expect(dryRunResult.unknownFields).toBe(2);
+      expect(mockPrisma.assessment.update).not.toHaveBeenCalled();
+    });
+  });
+
+  it('keeps docs/migration-and-reconciliation.md SQL blocks strictly read-only', () => {
+    const doc = readFileSync(join(process.cwd(), 'docs/migration-and-reconciliation.md'), 'utf8');
+    const sqlBlocks = Array.from(doc.matchAll(/```sql\r?\n([\s\S]*?)```/g)).map((m) => m[1] ?? '');
+    expect(sqlBlocks.length).toBeGreaterThanOrEqual(12);
+    for (const sql of sqlBlocks) {
+      expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE)\b/i);
+    }
+  });
+});
