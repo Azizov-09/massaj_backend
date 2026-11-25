@@ -372,3 +372,59 @@ Do not infer `/activate` or `/deactivate` routes for Parent and Specialist; thos
 | Employee | `POST /employees/:id/activate` or `/deactivate` | `POST /employees/:id/archive` | `POST /employees/:id/restore` |
 
 All account status/archive transitions are server-authorized and audited. Security-sensitive transitions increment `tokenVersion` and revoke active refresh sessions, so clients must treat the next `401` as a forced re-login.
+
+---
+
+## 21. P4 & P5 Course Scheduling, Atomic Attendance, and Family Wallet Contract
+
+### 21.1 Service Assignments (`POST /service-assignments`, `POST /service-assignments/:id/extend`)
+- Roles: `SUPER_ADMIN`, `ADMIN` (owner with active `Specialist` profile).
+- `POST /service-assignments` (`201 Created`): creates a `ServiceAssignment` with immutable service snapshots (`serviceNameSnapshot`, `priceSnapshot`, `durationMinutesSnapshot`), resolves the canonical single primary guardian (`billingParent`), and reserves `N = totalSessions` appointments (exact calendar date calculation in `CenterSettings.timezone`, default `Asia/Tashkent`, JS weekdays `0=Sunday..6=Saturday`). `startTime` may be `null` (date-only queue) or `"HH:mm"`. Does not change money or `completedSessions`.
+- `POST /service-assignments/:id/extend` (`200 OK`): adds `additionalSessions` (`1..MAX_ASSIGNMENT_SESSIONS`) idempotently.
+- Request requires `idempotencyKey` (`8..255` chars). Replay with identical body returns original result; same key with different payload returns `409 IDEMPOTENCY_KEY_CONFLICT`.
+
+### 21.2 Appointments (`POST /appointments`, `GET /appointments`, `PATCH /appointments/:id/status`)
+- `POST /appointments` (`201 Created`, owner): books one slot linked to `assignmentId`, optionally rescheduling an existing slot via `rescheduledFrom` (`1` active replacement per cancelled/absent slot). `courseKey`/`sequenceNumber` are removed from DTO (`400` if sent).
+- `PATCH /appointments/:id` is retired (`410 Gone`, `LEGACY_APPOINTMENT_PATCH_RETIRED`).
+- `PATCH /appointments/:id/status` returns `409 ATTENDANCE_ALREADY_COMMITTED` once attendance has been committed via `POST /appointments/:id/attendance`.
+
+### 21.3 Atomic Attendance Commit (`POST /appointments/:id/attendance`)
+- Roles: `SUPER_ADMIN`, `ADMIN` (owner with active `Specialist` profile). Returns `200 OK`.
+- Request:
+  ```json
+  {
+    "status": "PRESENT",
+    "note": "",
+    "expectedVersion": 0,
+    "idempotencyKey": "att-commit-uuid-v4"
+  }
+  ```
+- Response: `{ appointment, attendance, assignment, parentAccount: { parentId, net, balance, debt } }`.
+- Behavior (single PostgreSQL `Serializable` transaction with lock order `1_wallet -> 2_assignment -> 3_appointment`):
+  - `UNMARKED -> PRESENT`: creates/updates single `Attendance`, increments `completedSessions`, records `SESSION_CHARGE` (`OUT`) + updates `ParentWallet` + `AppointmentBillingState(CHARGED)` (or `FREE` with `0` ledger rows if `priceSnapshot === 0`).
+  - `UNMARKED -> ABSENT`: sets `NO_SHOW` / `ABSENT`, zero ledger or session mutations.
+  - `PRESENT -> PRESENT` / `ABSENT -> ABSENT`: note-only update, increments `Appointment.version` only.
+  - `PRESENT -> ABSENT`: decrements `completedSessions`, creates compensating `SESSION_CHARGE` (`IN`, `reversesId`), sets `AppointmentBillingState(REVERSED)`, credits family wallet.
+  - `ABSENT -> PRESENT`: blocked (`409 ABSENT_ALREADY_RESCHEDULED`) if non-cancelled replacement exists; re-charges and restores earliest `actualArrivalTime`.
+  - If an unreversed legacy `SESSION_CHARGE` exists without `AppointmentBillingState`, returns `409 LEGACY_CHARGE_EXISTS` without double-charging.
+
+### 21.4 Family Wallet Top-Up, Refunds & Parent Transactions
+- `POST /payments/top-up` (`201 Created`, `SUPER_ADMIN`/`ADMIN`): accepts `{ parentId, amount, method, note?, paidAt?, idempotencyKey }`. **Rejects `childId` (`400`)**. Returns `{ payment, parentAccount: { parentId, net, balance, debt } }`.
+- `POST /payments` (`201 Created`, compatibility alias): `childId` optional; delegates atomically to `topUpWallet` and returns `{ payment, parentAccount }`.
+- `POST /payments/:id/refund` (`201 Created`, `SUPER_ADMIN`/`ADMIN`): validates cumulative refund limit (`REFUND_LIMIT_EXCEEDED`), acquires `1_wallet:<parentId>` lock, creates `REFUND` (`OUT`), decrements `ParentWallet.netUZS`, returns `{ ...transaction, parentAccount }`.
+- `GET /debtors` (`SUPER_ADMIN`/`ADMIN`): reads `ParentWallet` (1 row per indebted family, combined across siblings).
+- `GET /parent/my-transactions` (`PARENT`, `page`, `limit <= 100`, `from`, `to`): returns `{ items, meta }` strictly for the authenticated `Parent.id` in `occurredAt DESC, createdAt DESC, id DESC` order.
+- Retired legacy write routes returning `410 Gone`: `POST /attendance`, `PATCH /attendance/:id` (`LEGACY_ATTENDANCE_RETIRED`), and `POST /charges` (`LEGACY_CHARGES_RETIRED`).
+
+### 21.5 P4/P5 Domain Error Codes & Retry Semantics
+| HTTP | `code` | Meaning / Client Action |
+|---|---|---|
+| `409` | `VERSION_CONFLICT` | Stale `expectedVersion`; reload appointment and retry with new `idempotencyKey` |
+| `409` | `IDEMPOTENCY_KEY_CONFLICT` | Reused `idempotencyKey` with different request body |
+| `409` | `LEGACY_CHARGE_EXISTS` | Unreversed legacy `SESSION_CHARGE` exists without `AppointmentBillingState` |
+| `409` | `PRICE_SNAPSHOT_MISSING` / `ASSIGNMENT_REQUIRED` | Legacy appointment lacks assignment/price snapshot |
+| `409` | `ATTENDANCE_ALREADY_COMMITTED` | Status change blocked after attendance commit |
+| `409` | `ABSENT_ALREADY_RESCHEDULED` | Replacement slot exists; cannot re-open as `PRESENT` |
+| `409` | `ASSIGNMENT_COMPLETED_EXCEEDED` / `ASSIGNMENT_CAPACITY_EXCEEDED` | Session quota exhausted |
+| `410` | `LEGACY_ATTENDANCE_RETIRED` / `LEGACY_CHARGES_RETIRED` / `LEGACY_APPOINTMENT_PATCH_RETIRED` | Use canonical P4/P5 routes |
+| `503` | `SERIALIZATION_RETRY_EXHAUSTED` | `Serializable` TX exhausted max 3 retries (`P2034`/`40P01`); safe to retry with same `idempotencyKey` |
