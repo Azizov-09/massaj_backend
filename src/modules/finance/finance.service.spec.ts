@@ -463,4 +463,30 @@ describe('AUD-09: Strict Canonical Parent.id Lookup (No Fuzzy OR User.id Fallbac
     });
     expect(mockPrisma.parent.findFirst).not.toHaveBeenCalled();
   });
+
+  it('paymentById safely presents family-level payments when child is null', async () => {
+    mockPrisma.payment.findUnique.mockResolvedValue({
+      id: 'pay-family-1',
+      parentId: 'parent-1',
+      childId: null,
+      amount: 300_000,
+      method: PaymentMethod.CARD,
+      note: 'Family deposit',
+      paidAt: new Date('2026-11-25T05:00:00.000Z'),
+      parent: {
+        id: 'parent-1',
+        user: { fullName: 'Malika Aliyeva', phone: '+998903000001' },
+      },
+      child: null,
+    });
+
+    const presented = await service.paymentById('pay-family-1');
+
+    expect(presented.child).toBeNull();
+    expect(presented.payer).toEqual({
+      id: 'parent-1',
+      fullName: 'Malika Aliyeva',
+      phone: '+998903000001',
+    });
+  });
 });

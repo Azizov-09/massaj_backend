@@ -607,7 +607,7 @@ export class FinanceService {
 
   private presentPayment<T extends {
     parent: { id: string; user: { fullName: string; phone: string } };
-    child: { id: string; firstName: string; lastName: string };
+    child: { id: string; firstName: string; lastName: string } | null;
   }>(payment: T) {
     return {
       ...payment,
@@ -616,10 +616,12 @@ export class FinanceService {
         fullName: payment.parent.user.fullName,
         phone: payment.parent.user.phone,
       },
-      child: {
-        ...payment.child,
-        fullName: `${payment.child.firstName} ${payment.child.lastName}`.trim(),
-      },
+      child: payment.child
+        ? {
+            ...payment.child,
+            fullName: `${payment.child.firstName} ${payment.child.lastName}`.trim(),
+          }
+        : null,
     };
   }
 }

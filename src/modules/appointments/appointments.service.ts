@@ -48,7 +48,7 @@ export class AppointmentsService {
           userId: prepared.parentUserId,
           type: 'APPOINTMENT',
           title: 'Yangi qabul belgilandi',
-          message: `${appointment.service.name} qabuli ${appointment.startAt.toISOString()} vaqtiga belgilandi.`,
+          message: `${appointment.service.name} qabuli ${(appointment.startAt ?? prepared.startAt).toISOString()} vaqtiga belgilandi.`,
           relatedEntity: 'Appointment',
           relatedEntityId: appointment.id,
           dedupeKey: `appointment-created:${appointment.id}`,
@@ -107,12 +107,16 @@ export class AppointmentsService {
     if (!editableAppointmentStatuses.includes(existing.status)) {
       throw new ConflictException('Only scheduled or confirmed appointments can be edited');
     }
+    const startAtInput = dto.startAt ?? existing.startAt?.toISOString();
+    if (!startAtInput) {
+      throw new BadRequestException('Appointment start time is required when updating schedule');
+    }
     const prepared = await this.validateInput({
       childId: existing.childId,
       parentId: existing.parentId,
       specialistId: dto.specialistId ?? existing.specialistId,
       serviceId: dto.serviceId ?? existing.serviceId,
-      startAt: dto.startAt ?? existing.startAt.toISOString(),
+      startAt: startAtInput,
     });
     const result = await this.prisma.$transaction(async (tx) => {
       await this.assertAvailable(

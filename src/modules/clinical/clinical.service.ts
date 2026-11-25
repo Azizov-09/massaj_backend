@@ -101,7 +101,7 @@ export class ClinicalService {
     }
     const date = dto.date
       ? this.requireNotFuture(dto.date, 'Attendance date')
-      : appointment
+      : appointment?.startAt
         ? this.requireNotFuture(appointment.startAt.toISOString(), 'Attendance date')
         : new Date();
     const result = await this.prisma.$transaction(async (tx) => {

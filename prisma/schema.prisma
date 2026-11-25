@@ -141,6 +141,24 @@ enum OutboxStatus {
   FAILED
 }
 
+enum ServiceAssignmentStatus {
+  ACTIVE
+  COMPLETED
+  ARCHIVED
+}
+
+enum AppointmentBillingStatus {
+  UNBILLED
+  CHARGED
+  REVERSED
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
 model User {
   id                     String                  @id @default(uuid()) @db.Uuid
   fullName               String                  @db.VarChar(160)
@@ -165,6 +183,8 @@ model User {
   announcementRecipients AnnouncementRecipient[]
   activityLogs           ActivityLog[]
   progressEntriesCreated ProgressEntry[]         @relation("ProgressCreatedBy")
+  assignmentsCreated     ServiceAssignment[]     @relation("AssignmentCreatedBy")
+  transactionsActed      Transaction[]           @relation("TransactionActor")
 
   @@index([role])
   @@index([status])
@@ -179,49 +199,53 @@ model Admin {
 }
 
 model Parent {
-  id           String        @id @default(uuid()) @db.Uuid
-  userId       String        @unique @db.Uuid
-  address      String?       @db.VarChar(500)
-  user         User          @relation(fields: [userId], references: [id])
+  id           String              @id @default(uuid()) @db.Uuid
+  userId       String              @unique @db.Uuid
+  address      String?             @db.VarChar(500)
+  user         User                @relation(fields: [userId], references: [id])
   children     ChildParent[]
+  assignments  ServiceAssignment[]
   appointments Appointment[]
   payments     Payment[]
   transactions Transaction[]
+  wallet       ParentWallet?
   documents    Document[]
   consents     Consent[]
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
 }
 
 model Specialist {
-  id              String           @id @default(uuid()) @db.Uuid
-  userId          String           @unique @db.Uuid
-  specialization  String           @db.VarChar(250)
-  experienceYears Int              @default(0)
+  id              String              @id @default(uuid()) @db.Uuid
+  userId          String              @unique @db.Uuid
+  specialization  String              @db.VarChar(250)
+  experienceYears Int                 @default(0)
   bio             String?
-  workingDays     Int[]            @default([1, 2, 3, 4, 5, 6, 7])
-  status          SpecialistStatus @default(ACTIVE)
-  user            User             @relation(fields: [userId], references: [id])
+  workingDays     Int[]               @default([1, 2, 3, 4, 5, 6, 7])
+  status          SpecialistStatus    @default(ACTIVE)
+  user            User                @relation(fields: [userId], references: [id])
+  assignments     ServiceAssignment[]
   appointments    Appointment[]
   attendances     Attendance[]
   assessments     Assessment[]
   progressEntries ProgressEntry[]
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
   @@index([status])
 }
 
 model Child {
-  id              String          @id @default(uuid()) @db.Uuid
-  firstName       String          @db.VarChar(100)
-  lastName        String          @db.VarChar(100)
-  birthDate       DateTime        @db.Date
+  id              String              @id @default(uuid()) @db.Uuid
+  firstName       String              @db.VarChar(100)
+  lastName        String              @db.VarChar(100)
+  birthDate       DateTime            @db.Date
   gender          Gender
-  status          ChildStatus     @default(ACTIVE)
-  address         String?         @db.VarChar(500)
+  status          ChildStatus         @default(ACTIVE)
+  address         String?             @db.VarChar(500)
   notes           String?
   parents         ChildParent[]
+  assignments     ServiceAssignment[]
   appointments    Appointment[]
   attendances     Attendance[]
   assessments     Assessment[]
@@ -230,8 +254,8 @@ model Child {
   transactions    Transaction[]
   documents       Document[]
   consents        Consent[]
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
   @@index([status])
   @@index([birthDate])
@@ -254,43 +278,97 @@ model ChildParent {
 }
 
 model Service {
-  id              String        @id @default(uuid()) @db.Uuid
-  name            String        @db.VarChar(160)
+  id              String              @id @default(uuid()) @db.Uuid
+  name            String              @db.VarChar(160)
   description     String?
   durationMinutes Int
   price           Int
-  status          ServiceStatus @default(ACTIVE)
+  status          ServiceStatus       @default(ACTIVE)
+  assignments     ServiceAssignment[]
   appointments    Appointment[]
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
   @@index([status])
 }
 
+model ServiceAssignment {
+  id                      String                  @id @default(uuid()) @db.Uuid
+  childId                 String                  @db.Uuid
+  parentId                String                  @db.Uuid
+  serviceId               String                  @db.Uuid
+  specialistId            String?                 @db.Uuid
+  serviceNameSnapshot     String                  @db.VarChar(160)
+  priceSnapshot           Int
+  durationMinutesSnapshot Int
+  totalSessions           Int
+  completedSessions       Int                     @default(0)
+  startDate               DateTime                @db.Date
+  workingDays             Int[]
+  startTime               String?                 @db.VarChar(5)
+  timezone                String                  @default("Asia/Tashkent") @db.VarChar(64)
+  status                  ServiceAssignmentStatus @default(ACTIVE)
+  version                 Int                     @default(0)
+  createdByUserId         String?                 @db.Uuid
+  child                   Child                   @relation(fields: [childId], references: [id])
+  parent                  Parent                  @relation(fields: [parentId], references: [id])
+  service                 Service                 @relation(fields: [serviceId], references: [id])
+  specialist              Specialist?             @relation(fields: [specialistId], references: [id], onDelete: SetNull)
+  createdByUser           User?                   @relation("AssignmentCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  appointments            Appointment[]
+  transactions            Transaction[]
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+
+  @@index([childId, status])
+  @@index([parentId])
+  @@index([serviceId])
+  @@index([specialistId])
+  @@index([createdByUserId])
+}
+
 model Appointment {
-  id             String            @id @default(uuid()) @db.Uuid
-  childId        String            @db.Uuid
-  parentId       String            @db.Uuid
-  specialistId   String            @db.Uuid
-  serviceId      String            @db.Uuid
-  startAt        DateTime
-  endAt          DateTime
-  status         AppointmentStatus @default(SCHEDULED)
-  courseKey      String?           @db.VarChar(100)
-  sequenceNumber Int?
-  notes          String?           @db.VarChar(1000)
-  child          Child             @relation(fields: [childId], references: [id])
-  parent         Parent            @relation(fields: [parentId], references: [id])
-  specialist     Specialist        @relation(fields: [specialistId], references: [id])
-  service        Service           @relation(fields: [serviceId], references: [id])
-  attendance     Attendance?
-  transaction    Transaction?
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  id                      String                   @id @default(uuid()) @db.Uuid
+  assignmentId            String?                  @db.Uuid
+  childId                 String                   @db.Uuid
+  parentId                String                   @db.Uuid
+  specialistId            String                   @db.Uuid
+  serviceId               String                   @db.Uuid
+  serviceNameSnapshot     String?                  @db.VarChar(160)
+  priceSnapshot           Int?
+  durationMinutesSnapshot Int?
+  scheduledDate           DateTime?                @db.Date
+  scheduledLocalTime      String?                  @db.VarChar(5)
+  startAt                 DateTime?
+  endAt                   DateTime?
+  timezone                String                   @default("Asia/Tashkent") @db.VarChar(64)
+  status                  AppointmentStatus        @default(SCHEDULED)
+  attendanceStatus        AttendanceStatus?
+  actualArrivalTime       DateTime?
+  version                 Int                      @default(0)
+  rescheduledFromId       String?                  @db.Uuid
+  courseKey               String?                  @db.VarChar(100)
+  sequenceNumber          Int?
+  notes                   String?                  @db.VarChar(1000)
+  assignment              ServiceAssignment?       @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+  child                   Child                    @relation(fields: [childId], references: [id])
+  parent                  Parent                   @relation(fields: [parentId], references: [id])
+  specialist              Specialist               @relation(fields: [specialistId], references: [id])
+  service                 Service                  @relation(fields: [serviceId], references: [id])
+  rescheduledFrom         Appointment?             @relation("AppointmentReschedule", fields: [rescheduledFromId], references: [id], onDelete: SetNull)
+  rescheduledTo           Appointment[]            @relation("AppointmentReschedule")
+  attendance              Attendance?
+  billingState            AppointmentBillingState?
+  transactions            Transaction[]
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
 
   @@unique([courseKey, sequenceNumber])
-  @@unique([specialistId, startAt])
-  @@unique([childId, startAt])
+  @@index([assignmentId])
+  @@index([rescheduledFromId])
+  @@index([childId, scheduledDate, id])
+  @@index([specialistId, startAt])
+  @@index([childId, startAt])
   @@index([parentId])
   @@index([serviceId])
   @@index([status])
@@ -326,6 +404,11 @@ model Assessment {
   flexibility             String?
   activityTolerance       String?
   sessionResponse         String?
+  movementScore           Int?
+  coordinationScore       Int?
+  flexibilityScore        Int?
+  activityToleranceScore  Int?
+  sessionResponseScore    Int?
   professionalObservation String
   assessedAt              DateTime   @default(now())
   child                   Child      @relation(fields: [childId], references: [id])
@@ -362,14 +445,14 @@ model ProgressEntry {
 model Payment {
   id             String        @id @default(uuid()) @db.Uuid
   parentId       String        @db.Uuid
-  childId        String        @db.Uuid
+  childId        String?       @db.Uuid
   amount         Int
   method         PaymentMethod
   note           String?
   idempotencyKey String?       @unique @db.VarChar(255)
   paidAt         DateTime
   parent         Parent        @relation(fields: [parentId], references: [id])
-  child          Child         @relation(fields: [childId], references: [id])
+  child          Child?        @relation(fields: [childId], references: [id], onDelete: Restrict)
   transactions   Transaction[]
   createdAt      DateTime      @default(now())
 
@@ -379,28 +462,91 @@ model Payment {
 }
 
 model Transaction {
-  id             String               @id @default(uuid()) @db.Uuid
-  parentId       String?              @db.Uuid
-  childId        String?              @db.Uuid
-  paymentId      String?              @db.Uuid
-  appointmentId  String?              @unique @db.Uuid
-  type           TransactionType
-  direction      TransactionDirection
-  amount         Int
-  description    String               @db.VarChar(500)
+  id                     String                @id @default(uuid()) @db.Uuid
+  parentId               String?               @db.Uuid
+  childId                String?               @db.Uuid
+  paymentId              String?               @db.Uuid
+  appointmentId          String?               @db.Uuid
+  assignmentId           String?               @db.Uuid
+  reversesId             String?               @db.Uuid
+  idempotencyOperationId String?               @db.Uuid
+  occurredAt             DateTime?
+  actorUserId            String?               @db.Uuid
+  type                   TransactionType
+  direction              TransactionDirection
+  amount                 Int
+  description            String                @db.VarChar(500)
   idempotencyKey String?              @unique @db.VarChar(512)
-  parent         Parent?              @relation(fields: [parentId], references: [id])
-  child          Child?               @relation(fields: [childId], references: [id])
-  payment        Payment?             @relation(fields: [paymentId], references: [id])
-  appointment    Appointment?         @relation(fields: [appointmentId], references: [id])
-  createdAt      DateTime             @default(now())
+  parent                 Parent?               @relation(fields: [parentId], references: [id])
+  child                  Child?                @relation(fields: [childId], references: [id])
+  payment                Payment?              @relation(fields: [paymentId], references: [id])
+  appointment            Appointment?          @relation(fields: [appointmentId], references: [id])
+  assignment             ServiceAssignment?    @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+  reverses               Transaction?          @relation("TransactionReversal", fields: [reversesId], references: [id], onDelete: Restrict)
+  reversedBy             Transaction[]         @relation("TransactionReversal")
+  idempotencyOperation   IdempotencyOperation? @relation(fields: [idempotencyOperationId], references: [id], onDelete: SetNull)
+  actorUser              User?                 @relation("TransactionActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  createdAt              DateTime              @default(now())
 
   @@index([parentId])
+  @@index([parentId, occurredAt, id])
   @@index([childId])
   @@index([paymentId])
+  @@index([appointmentId])
+  @@index([assignmentId])
+  @@index([reversesId])
+  @@index([idempotencyOperationId])
+  @@index([actorUserId])
   @@index([type])
   @@index([direction])
   @@index([createdAt])
+}
+
+model ParentWallet {
+  id                String   @id @default(uuid()) @db.Uuid
+  parentId          String   @unique @db.Uuid
+  netUZS            BigInt   @default(0)
+  version           Int      @default(0)
+  lastTransactionId String?  @db.Uuid
+  parent            Parent   @relation(fields: [parentId], references: [id])
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model AppointmentBillingState {
+  id                        String                   @id @default(uuid()) @db.Uuid
+  appointmentId             String                   @unique @db.Uuid
+  status                    AppointmentBillingStatus @default(UNBILLED)
+  activeChargeTransactionId String?                  @unique @db.Uuid
+  lastTransactionId         String?                  @db.Uuid
+  chargedAmount             Int?
+  version                   Int                      @default(0)
+  appointment               Appointment              @relation(fields: [appointmentId], references: [id])
+  createdAt                 DateTime                 @default(now())
+  updatedAt                 DateTime                 @updatedAt
+
+  @@index([status])
+}
+
+model IdempotencyOperation {
+  id            String            @id @default(uuid()) @db.Uuid
+  scope         String            @db.VarChar(160)
+  operationType String            @db.VarChar(80)
+  clientKey     String            @db.VarChar(255)
+  requestHash   String            @db.VarChar(128)
+  status        IdempotencyStatus @default(IN_PROGRESS)
+  resourceType  String?           @db.VarChar(80)
+  resourceId    String?           @db.Uuid
+  result        Json?
+  errorCode     String?           @db.VarChar(80)
+  expiresAt     DateTime?
+  transactions  Transaction[]
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@unique([scope, operationType, clientKey])
+  @@index([status, createdAt])
+  @@index([expiresAt])
 }
 
 model Notification {
@@ -420,6 +566,7 @@ model Notification {
   updatedAt       DateTime               @updatedAt
 
   @@index([userId])
+  @@index([userId, readAt, createdAt])
   @@index([type])
   @@index([priority])
   @@index([readAt])

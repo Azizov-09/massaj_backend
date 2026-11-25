@@ -1,5 +1,11 @@
 import { TransactionDirection, TransactionType } from '@prisma/client';
-import { calculateFinancialState, assertPositiveMoney } from './money.util';
+import {
+  assertPositiveMoney,
+  calculateFinancialState,
+  MAX_SINGLE_MONEY_UZS,
+  toSafeMoneyNumber,
+  walletNetToFinancialState,
+} from './money.util';
 
 describe('calculateFinancialState', () => {
   const parentId = 'parent-uuid-001';
@@ -137,5 +143,30 @@ describe('assertPositiveMoney', () => {
 
   it('throws for NaN', () => {
     expect(() => assertPositiveMoney(NaN)).toThrow();
+  });
+
+  it('throws when exceeding single-ledger MAX_SINGLE_MONEY_UZS cap', () => {
+    expect(() => assertPositiveMoney(MAX_SINGLE_MONEY_UZS + 1)).toThrow();
+  });
+});
+
+describe('BigInt ParentWallet JSON safe integer policy', () => {
+  it('converts cumulative BigInt wallet totals beyond INT32 max accurately within safe JS integers', () => {
+    const netBeyondInt32 = 3_500_000_000n;
+    expect(walletNetToFinancialState(netBeyondInt32)).toEqual({
+      net: 3_500_000_000,
+      balance: 3_500_000_000,
+      debt: 0,
+    });
+    expect(walletNetToFinancialState(-3_000_000_000n)).toEqual({
+      net: -3_000_000_000,
+      balance: 0,
+      debt: 3_000_000_000,
+    });
+  });
+
+  it('rejects BigInt values outside Number.isSafeInteger for JSON responses', () => {
+    const unsafe = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
+    expect(() => toSafeMoneyNumber(unsafe, 'netUZS')).toThrow('Number.isSafeInteger');
   });
 });

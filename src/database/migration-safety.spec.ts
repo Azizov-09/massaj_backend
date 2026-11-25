@@ -76,4 +76,49 @@ describe('clinical migration and Goals removal safety', () => {
     expect(sql).toContain('duplicate Employee phones must be resolved');
     expect(sql).toContain('CREATE UNIQUE INDEX "Employee_phone_key"');
   });
+
+  it('keeps P3a additive migrations strictly non-destructive and preserves legacy models/enums', () => {
+    const expandFile = 'prisma/migrations/20261125100000_p3a_expand_tables_and_columns/migration.sql';
+    const relaxFile = 'prisma/migrations/20261125101000_p3a_relax_legacy_constraints/migration.sql';
+    const checksFile = 'prisma/migrations/20261125102000_p3a_partial_uniques_and_checks/migration.sql';
+    const p3aFiles = [expandFile, relaxFile, checksFile] as const;
+
+    for (const file of p3aFiles) {
+      const sql = read(file);
+      expect(sql).not.toMatch(/\bDROP\s+TABLE\b/i);
+      expect(sql).not.toMatch(/\bDROP\s+COLUMN\b/i);
+      expect(sql).not.toMatch(/\bTRUNCATE\b/i);
+      expect(sql).not.toMatch(/\bDELETE\s+FROM\b/i);
+      expect(sql).not.toMatch(/\bDROP\s+TYPE\b/i);
+    }
+
+    const expandSql = read(expandFile);
+    const relaxSql = read(relaxFile);
+    const checksSql = read(checksFile);
+    const schema = read('prisma/schema.prisma');
+
+    expect(expandSql).toContain('CREATE TABLE "ServiceAssignment"');
+    expect(expandSql).toContain('CREATE TABLE "ParentWallet"');
+    expect(expandSql).toContain('"netUZS" BIGINT NOT NULL DEFAULT 0');
+    expect(expandSql).toContain('CREATE TABLE "AppointmentBillingState"');
+    expect(expandSql).toContain('CREATE TABLE "IdempotencyOperation"');
+
+    expect(relaxSql).toContain('ALTER TABLE "Payment" ALTER COLUMN "childId" DROP NOT NULL');
+    expect(relaxSql).toContain('DROP INDEX IF EXISTS "Transaction_appointmentId_key"');
+
+    expect(checksSql).toContain('Transaction_appointment_charge_once_key');
+    expect(checksSql).toContain('Transaction_reversesId_key');
+    expect(checksSql).toContain('Appointment_specialistId_startAt_active_key');
+    expect(checksSql).toContain('Appointment_childId_startAt_active_key');
+    expect(checksSql).toContain('Transaction_payment_shape_check');
+    expect(checksSql).toContain('ServiceAssignment_workingDays_check');
+    expect(checksSql).toContain('Assessment_scores_range_check');
+
+    // Legacy models/enums retained until data migration is verified
+    expect(schema).toContain('model Employee');
+    expect(schema).toContain('model Announcement');
+    expect(schema).toContain('model AnnouncementRecipient');
+    expect(schema).toMatch(/enum NotificationType[\s\S]*ANNOUNCEMENT/);
+    expect(schema).toMatch(/enum AttendanceStatus[\s\S]*LATE[\s\S]*NO_SHOW/);
+  });
 });
