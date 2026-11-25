@@ -1,17 +1,16 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, GoneException, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { DomainErrorCode } from '../../common/errors/domain-codes';
 import { RequestUser } from '../../common/types/request-user.type';
 import {
   AttendanceListQueryDto,
   ClinicalListQueryDto,
   CreateAssessmentDto,
-  CreateAttendanceDto,
   CreateProgressDto,
   UpdateAssessmentDto,
-  UpdateAttendanceDto,
   UpdateProgressDto,
 } from './dto/clinical.dto';
 import { ClinicalService } from './clinical.service';
@@ -24,10 +23,12 @@ export class ClinicalController {
 
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.SPECIALIST)
   @Post('attendance')
-  @ApiOperation({ summary: 'Record Attendance for Child' })
-  @ApiResponse({ status: 201, description: 'Attendance record created.' })
-  attendance(@Body() dto: CreateAttendanceDto, @CurrentUser() user: RequestUser) {
-    return this.clinical.attendance(dto, user);
+  @ApiOperation({ summary: 'Retired legacy attendance endpoint (returns 410 Gone)' })
+  attendance() {
+    throw new GoneException({
+      code: DomainErrorCode.LEGACY_ATTENDANCE_RETIRED,
+      message: 'Eski POST /attendance bekor qilingan. POST /appointments/:id/attendance dan foydalaning',
+    });
   }
 
   @Get('attendance')
@@ -39,11 +40,13 @@ export class ClinicalController {
 
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.SPECIALIST)
   @Patch('attendance/:id')
-  @ApiOperation({ summary: 'Update Attendance Status or Notes' })
+  @ApiOperation({ summary: 'Retired legacy attendance edit endpoint (returns 410 Gone)' })
   @ApiParam({ name: 'id', description: 'Attendance UUID' })
-  @ApiResponse({ status: 200, description: 'Attendance updated.' })
-  updateAttendance(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateAttendanceDto, @CurrentUser() user: RequestUser) {
-    return this.clinical.updateAttendance(id, dto, user);
+  updateAttendance() {
+    throw new GoneException({
+      code: DomainErrorCode.LEGACY_ATTENDANCE_RETIRED,
+      message: 'Eski PATCH /attendance/:id bekor qilingan. POST /appointments/:id/attendance dan foydalaning',
+    });
   }
 
   @Get('children/:childId/attendance')

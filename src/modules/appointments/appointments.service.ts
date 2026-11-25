@@ -410,12 +410,31 @@ export class AppointmentsService {
   async updateStatus(id: string, status: AppointmentStatus, user: RequestUser): Promise<AppointmentDto> {
     const appointment = await this.prisma.appointment.findUnique({
       where: { id },
-      select: { id: true, specialistId: true, status: true },
+      select: {
+        id: true,
+        specialistId: true,
+        status: true,
+        attendanceStatus: true,
+        attendance: { select: { id: true } },
+      },
     });
     if (!appointment) {
       throw new NotFoundException({
         code: DomainErrorCode.APPOINTMENT_NOT_FOUND,
         message: 'Qabul topilmadi',
+      });
+    }
+
+    if (
+      appointment.attendanceStatus === AttendanceStatus.PRESENT ||
+      appointment.attendanceStatus === AttendanceStatus.ABSENT ||
+      appointment.attendanceStatus === AttendanceStatus.LATE ||
+      appointment.attendanceStatus === AttendanceStatus.NO_SHOW ||
+      appointment.attendance !== null
+    ) {
+      throw new ConflictException({
+        code: DomainErrorCode.ATTENDANCE_ALREADY_COMMITTED,
+        message: "Davomat belgilangan qabul holatini bekor qilib yoki o'zgartirib bo'lmaydi",
       });
     }
 

@@ -1,8 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { AppointmentStatus } from '@prisma/client';
+import { AppointmentStatus, AttendanceStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -10,6 +11,7 @@ import {
   Length,
   Matches,
   Max,
+  MaxLength,
   Min,
   ValidateIf,
 } from 'class-validator';
@@ -60,6 +62,32 @@ export class UpdateAppointmentStatusDto {
   @ApiProperty({ enum: AppointmentStatus })
   @IsEnum(AppointmentStatus)
   status!: AppointmentStatus;
+}
+
+export class CommitAttendanceDto {
+  @ApiProperty({ enum: [AttendanceStatus.PRESENT, AttendanceStatus.ABSENT] })
+  @IsIn([AttendanceStatus.PRESENT, AttendanceStatus.ABSENT], {
+    message: "Davomat holati faqat PRESENT yoki ABSENT bo'lishi mumkin",
+  })
+  status!: 'PRESENT' | 'ABSENT';
+
+  @ApiPropertyOptional({ description: 'Optional note', nullable: true })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsString()
+  @MaxLength(1000)
+  note?: string | null;
+
+  @ApiProperty({ description: 'Optimistic lock appointment.version' })
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  expectedVersion!: number;
+
+  @ApiProperty({ description: 'Client idempotency key (8..255 chars)' })
+  @IsString()
+  @Length(8, 255)
+  idempotencyKey!: string;
 }
 
 export class AppointmentQueryDto {
