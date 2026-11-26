@@ -8,6 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import {
+  AppointmentBillingStatus,
   AppointmentStatus,
   AttendanceStatus,
   NotificationType,
@@ -19,7 +20,9 @@ import { DomainErrorCode } from '../../common/errors/domain-codes';
 import { IdempotencyService } from '../../common/idempotency/idempotency.service';
 import {
   acquireCanonicalAdvisoryLocks,
+  appointmentLockKey,
   isPrismaUniqueViolation,
+  runSerializableTx,
 } from '../../common/idempotency/idempotency.util';
 import {
   assertMaxDateRangeSpan,
@@ -409,74 +412,123 @@ export class AppointmentsService {
   }
 
   async updateStatus(id: string, status: AppointmentStatus, user: RequestUser): Promise<AppointmentDto> {
-    const appointment = await this.prisma.appointment.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        specialistId: true,
-        status: true,
-        attendanceStatus: true,
-        attendance: { select: { id: true } },
-      },
-    });
-    if (!appointment) {
-      throw new NotFoundException({
-        code: DomainErrorCode.APPOINTMENT_NOT_FOUND,
-        message: 'Qabul topilmadi',
-      });
-    }
+    return runSerializableTx(this.prisma, async (tx) => {
+      // Acquire 3_appointment:<id> BEFORE reading so status changes serialize with AttendanceCommitService
+      // (which locks 1_wallet -> 2_assignment -> 3_appointment); holding only this leaf lock cannot deadlock.
+      await acquireCanonicalAdvisoryLocks(tx, [appointmentLockKey(id)]);
 
-    if (
-      appointment.attendanceStatus === AttendanceStatus.PRESENT ||
-      appointment.attendanceStatus === AttendanceStatus.ABSENT ||
-      appointment.attendanceStatus === AttendanceStatus.LATE ||
-      appointment.attendanceStatus === AttendanceStatus.NO_SHOW ||
-      appointment.attendance !== null
-    ) {
-      throw new ConflictException({
-        code: DomainErrorCode.ATTENDANCE_ALREADY_COMMITTED,
-        message: "Davomat belgilangan qabul holatini bekor qilib yoki o'zgartirib bo'lmaydi",
+      const appointment = await tx.appointment.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          specialistId: true,
+          status: true,
+          attendanceStatus: true,
+          version: true,
+          attendance: { select: { id: true } },
+          billingState: { select: { status: true } },
+        },
       });
-    }
-
-    if (user.role === Role.SPECIALIST) {
-      const specialist = await this.prisma.specialist.findUnique({
-        where: { userId: user.id },
-        select: { id: true },
-      });
-      if (!specialist || specialist.id !== appointment.specialistId) {
-        throw new ForbiddenException({
-          code: DomainErrorCode.FORBIDDEN,
-          message: 'Qabul boshqa mutaxassisga tegishli',
+      if (!appointment) {
+        throw new NotFoundException({
+          code: DomainErrorCode.APPOINTMENT_NOT_FOUND,
+          message: 'Qabul topilmadi',
         });
       }
-    }
 
-    if (ATTENDANCE_ONLY_STATUSES.includes(status)) {
-      throw new BadRequestException({
-        code: DomainErrorCode.VALIDATION_ERROR,
-        message: 'COMPLETED yoki NO_SHOW holati faqat davomat tasdiqlash orqali belgilanadi',
+      if (
+        appointment.attendanceStatus === AttendanceStatus.PRESENT ||
+        appointment.attendanceStatus === AttendanceStatus.ABSENT ||
+        appointment.attendanceStatus === AttendanceStatus.LATE ||
+        appointment.attendanceStatus === AttendanceStatus.NO_SHOW ||
+        appointment.attendance !== null
+      ) {
+        throw new ConflictException({
+          code: DomainErrorCode.ATTENDANCE_ALREADY_COMMITTED,
+          message: "Davomat belgilangan qabul holatini bekor qilib yoki o'zgartirib bo'lmaydi",
+        });
+      }
+
+      if (
+        status === AppointmentStatus.CANCELLED &&
+        appointment.billingState?.status === AppointmentBillingStatus.CHARGED
+      ) {
+        throw new ConflictException({
+          code: DomainErrorCode.BILLING_STATE_INCONSISTENT,
+          message: "Faol to'lov yechimi (CHARGED) bo'lgan qabulni bekor qilib bo'lmaydi",
+        });
+      }
+
+      if (user.role === Role.SPECIALIST) {
+        const specialist = await tx.specialist.findUnique({
+          where: { userId: user.id },
+          select: { id: true },
+        });
+        if (!specialist || specialist.id !== appointment.specialistId) {
+          throw new ForbiddenException({
+            code: DomainErrorCode.FORBIDDEN,
+            message: 'Qabul boshqa mutaxassisga tegishli',
+          });
+        }
+      }
+
+      if (ATTENDANCE_ONLY_STATUSES.includes(status)) {
+        throw new BadRequestException({
+          code: DomainErrorCode.VALIDATION_ERROR,
+          message: 'COMPLETED yoki NO_SHOW holati faqat davomat tasdiqlash orqali belgilanadi',
+        });
+      }
+
+      const allowedNext = NON_FINANCIAL_ALLOWED_TRANSITIONS[appointment.status] ?? [];
+      if (!allowedNext.includes(status)) {
+        throw new ConflictException({
+          code: DomainErrorCode.CONFLICT,
+          message: `Qabul holatini ${appointment.status} dan ${status} ga o'zgartirib bo'lmaydi`,
+        });
+      }
+
+      const updateResult = await tx.appointment.updateMany({
+        where: {
+          id,
+          version: appointment.version,
+          status: appointment.status,
+          attendanceStatus: null,
+        },
+        data: {
+          status,
+          version: { increment: 1 },
+        },
       });
-    }
+      if (updateResult.count !== 1) {
+        const latest = await tx.appointment.findUnique({
+          where: { id },
+          select: { attendanceStatus: true, attendance: { select: { id: true } } },
+        });
+        if (latest && (latest.attendanceStatus !== null || latest.attendance !== null)) {
+          throw new ConflictException({
+            code: DomainErrorCode.ATTENDANCE_ALREADY_COMMITTED,
+            message: "Davomat belgilangan qabul holatini bekor qilib yoki o'zgartirib bo'lmaydi",
+          });
+        }
+        throw new ConflictException({
+          code: DomainErrorCode.VERSION_CONFLICT,
+          message: "Qabul boshqa so'rov tomonidan yangilangan. Sahifani yangilab qayta urinib ko'ring",
+        });
+      }
 
-    const allowedNext = NON_FINANCIAL_ALLOWED_TRANSITIONS[appointment.status] ?? [];
-    if (!allowedNext.includes(status)) {
-      throw new ConflictException({
-        code: DomainErrorCode.CONFLICT,
-        message: `Qabul holatini ${appointment.status} dan ${status} ga o'zgartirib bo'lmaydi`,
+      const updated = await tx.appointment.findUnique({
+        where: { id },
+        select: APPOINTMENT_SELECT,
       });
-    }
+      if (!updated) {
+        throw new NotFoundException({
+          code: DomainErrorCode.APPOINTMENT_NOT_FOUND,
+          message: 'Qabul topilmadi',
+        });
+      }
 
-    const updated = await this.prisma.appointment.update({
-      where: { id },
-      data: {
-        status,
-        version: { increment: 1 },
-      },
-      select: APPOINTMENT_SELECT,
+      return presentAppointment(updated, user.role);
     });
-
-    return presentAppointment(updated, user.role);
   }
 
   private async accessWhere(user: RequestUser): Promise<Prisma.AppointmentWhereInput> {
