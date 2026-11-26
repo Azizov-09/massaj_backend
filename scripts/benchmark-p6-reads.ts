@@ -1,4 +1,5 @@
-import { performance } from 'perf_hooks';
+import * as os from 'os';
+import { monitorEventLoopDelay, performance } from 'perf_hooks';
 import { randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -18,6 +19,9 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../src/database/prisma.service';
 import { assertP3bIntegrationDatabaseUrl } from '../src/database/run-db-integration';
+import { IdempotencyService } from '../src/common/idempotency/idempotency.service';
+import { AppointmentSchedulingService } from '../src/modules/appointments/appointment-scheduling.service';
+import { AttendanceCommitService } from '../src/modules/appointments/attendance-commit.service';
 import { FinanceService } from '../src/modules/finance/finance.service';
 import { NotificationsService } from '../src/modules/notifications/notifications.service';
 import { PlatformService } from '../src/modules/platform/platform.service';
@@ -366,8 +370,8 @@ async function runExplainSuite(
       sql: Prisma.sql`
         SELECT id, "parentId", type, direction, amount, "occurredAt", "createdAt"
         FROM "Transaction" t
-        WHERE (t."occurredAt" >= ${sevenDaysAgo} AND t."occurredAt" < ${now})
-           OR (t."occurredAt" IS NULL AND t."createdAt" >= ${sevenDaysAgo} AND t."createdAt" < ${now})
+        WHERE (t."occurredAt" >= (${sevenDaysAgo}::timestamptz AT TIME ZONE 'UTC') AND t."occurredAt" < (${now}::timestamptz AT TIME ZONE 'UTC'))
+           OR (t."occurredAt" IS NULL AND t."createdAt" >= (${sevenDaysAgo}::timestamptz AT TIME ZONE 'UTC') AND t."createdAt" < (${now}::timestamptz AT TIME ZONE 'UTC'))
         ORDER BY t."occurredAt" DESC NULLS LAST, t."createdAt" DESC, t.id DESC
         LIMIT 50 OFFSET 0
       `,
@@ -406,6 +410,10 @@ async function runExplainSuite(
 }
 
 async function runBenchmarkSuite(sampleParentUserId: string, sampleNotifUserId: string): Promise<void> {
+  const elDelay = monitorEventLoopDelay({ resolution: 10 });
+  elDelay.enable();
+  const memStart = process.memoryUsage();
+
   let queryCounter = 0;
   const prisma = new PrismaClient({
     log: [{ emit: 'event', level: 'query' }],
@@ -420,7 +428,16 @@ async function runBenchmarkSuite(sampleParentUserId: string, sampleNotifUserId: 
   const config = new ConfigService({ sms: { enabled: false } });
   const notifications = new NotificationsService(prismaAsService, config as never);
   const access = new AccessService(prismaAsService);
-  const finance = new FinanceService(prismaAsService, notifications, undefined, reporting);
+  const idempotency = new IdempotencyService(prismaAsService);
+  const scheduling = new AppointmentSchedulingService(prismaAsService);
+  const finance = new FinanceService(prismaAsService, notifications, idempotency, reporting);
+  const attendanceCommit = new AttendanceCommitService(
+    prismaAsService,
+    scheduling,
+    finance,
+    idempotency,
+    notifications,
+  );
   const portals = new PortalsService(prismaAsService, finance);
   const platform = new PlatformService(prismaAsService, access);
 
@@ -442,7 +459,7 @@ async function runBenchmarkSuite(sampleParentUserId: string, sampleNotifUserId: 
     );
   };
 
-  process.stdout.write('\n=== P6 BENCHMARK RESULTS (20 iterations + 1 warmup) ===\n');
+  process.stdout.write('\n=== P6/P7 SEQUENTIAL READ BENCHMARK RESULTS (20 iterations + 1 warmup) ===\n');
   await measure('analytics/dashboard', () => reporting.getDashboardMetrics());
   await measure('reports/financial(p1,l50)', () => reporting.getFinancialReport({ page: 1, limit: 50 }));
   await measure('finance/debtors(p1,l50)', () => reporting.listPaginatedDebtors(1, 50));
@@ -453,7 +470,207 @@ async function runBenchmarkSuite(sampleParentUserId: string, sampleNotifUserId: 
     portals.parentTransactions(sampleParentUserId, { page: 1, limit: 50 }),
   );
   await measure('notifications(p1,l20)', () => notifications.listForUser(sampleNotifUserId, 1, 20));
-  await measure('activity-logs(p1,l20)', () => platform.activityLogs(1, 20));
+  await measure('activity-logs(p1,l20)', () => platform.activityLogs({ page: 1, limit: 20 }));
+
+  // P7-F.1: 20-parallel mixed workload (16 reads + 2 attendance writes + 2 top-up writes across distinct actors/families)
+  const benchTag = randomUUID().slice(0, 8);
+  const benchService = await prisma.service.findFirstOrThrow({ select: { id: true, price: true } });
+  const attendanceSpecs: Array<{ apptId: string; actor: { id: string; role: Role; tokenVersion: number } }> = [];
+  const topUpTargets: Array<{ parentId: string; actor: { id: string; role: Role; tokenVersion: number } }> = [];
+
+  for (let i = 0; i < 2; i += 1) {
+    const ownerUserId = randomUUID();
+    const ownerSpecId = randomUUID();
+    const pUserId = randomUUID();
+    const pId = randomUUID();
+    const cId = randomUUID();
+    const aId = randomUUID();
+    const apptId = randomUUID();
+    const randA = String(Math.floor(10000000 + Math.random() * 89999999));
+    const randB = String(Math.floor(10000000 + Math.random() * 89999999));
+
+    await prisma.user.create({
+      data: {
+        id: ownerUserId,
+        fullName: `Bench Mix Owner ${benchTag}-${i}`,
+        phone: `+9984${randA}`,
+        passwordHash: 'bench-hash',
+        role: Role.SUPER_ADMIN,
+        status: UserStatus.ACTIVE,
+      },
+    });
+    await prisma.specialist.create({
+      data: {
+        id: ownerSpecId,
+        userId: ownerUserId,
+        specialization: 'Mixed Bench Spec',
+        status: SpecialistStatus.ACTIVE,
+      },
+    });
+    await prisma.user.create({
+      data: {
+        id: pUserId,
+        fullName: `Mix Parent ${benchTag}-${i}`,
+        phone: `+9983${randB}`,
+        passwordHash: 'bench-hash',
+        role: Role.PARENT,
+        status: UserStatus.ACTIVE,
+      },
+    });
+    await prisma.parent.create({ data: { id: pId, userId: pUserId } });
+    await prisma.parentWallet.create({ data: { parentId: pId, netUZS: 1_000_000n } });
+    await prisma.child.create({
+      data: {
+        id: cId,
+        firstName: `MixKid${i}`,
+        lastName: benchTag,
+        birthDate: new Date('2021-01-01T00:00:00Z'),
+        gender: Gender.MALE,
+      },
+    });
+    await prisma.childParent.create({
+      data: { childId: cId, parentId: pId, relationship: 'Mother', isPrimary: true },
+    });
+    await prisma.serviceAssignment.create({
+      data: {
+        id: aId,
+        childId: cId,
+        parentId: pId,
+        serviceId: benchService.id,
+        specialistId: ownerSpecId,
+        serviceNameSnapshot: 'Mix Bench Service',
+        priceSnapshot: benchService.price,
+        durationMinutesSnapshot: 45,
+        totalSessions: 10,
+        completedSessions: 0,
+        startDate: new Date('2026-11-20T00:00:00Z'),
+        workingDays: [1, 3, 5],
+      },
+    });
+    await prisma.appointment.create({
+      data: {
+        id: apptId,
+        assignmentId: aId,
+        childId: cId,
+        parentId: pId,
+        specialistId: ownerSpecId,
+        serviceId: benchService.id,
+        serviceNameSnapshot: 'Mix Bench Service',
+        priceSnapshot: benchService.price,
+        durationMinutesSnapshot: 45,
+        scheduledDate: new Date('2026-11-26T00:00:00Z'),
+        status: AppointmentStatus.SCHEDULED,
+        attendanceStatus: null,
+      },
+    });
+    attendanceSpecs.push({
+      apptId,
+      actor: { id: ownerUserId, role: Role.SUPER_ADMIN, tokenVersion: 0 },
+    });
+
+    const topAdminId = randomUUID();
+    const topParentUserId = randomUUID();
+    const topParentId = randomUUID();
+    const randC = String(Math.floor(10000000 + Math.random() * 89999999));
+    const randD = String(Math.floor(10000000 + Math.random() * 89999999));
+    await prisma.user.create({
+      data: {
+        id: topAdminId,
+        fullName: `Bench Mix Cashier ${benchTag}-${i}`,
+        phone: `+9982${randC}`,
+        passwordHash: 'bench-hash',
+        role: Role.ADMIN,
+        status: UserStatus.ACTIVE,
+      },
+    });
+    await prisma.user.create({
+      data: {
+        id: topParentUserId,
+        fullName: `Mix TopUp Parent ${benchTag}-${i}`,
+        phone: `+9981${randD}`,
+        passwordHash: 'bench-hash',
+        role: Role.PARENT,
+        status: UserStatus.ACTIVE,
+      },
+    });
+    await prisma.parent.create({ data: { id: topParentId, userId: topParentUserId } });
+    await prisma.parentWallet.create({ data: { parentId: topParentId, netUZS: 0n } });
+    topUpTargets.push({
+      parentId: topParentId,
+      actor: { id: topAdminId, role: Role.ADMIN, tokenVersion: 0 },
+    });
+  }
+
+  const mixTasks: Array<{ kind: string; run: () => Promise<unknown> }> = [
+    ...Array.from({ length: 4 }, () => ({ kind: 'owner-dashboard', run: () => reporting.getDashboardMetrics() })),
+    ...Array.from({ length: 4 }, () => ({ kind: 'owner-debtors', run: () => reporting.listPaginatedDebtors(1, 50) })),
+    ...Array.from({ length: 4 }, () => ({ kind: 'parent-children', run: () => portals.parentChildren(sampleParentUserId, 1, 50) })),
+    ...Array.from({ length: 4 }, () => ({ kind: 'parent-tx', run: () => portals.parentTransactions(sampleParentUserId, { page: 1, limit: 50 }) })),
+    ...attendanceSpecs.map((item, idx) => ({
+      kind: 'write-attendance',
+      run: () =>
+        attendanceCommit.commit(
+          item.apptId,
+          { status: AttendanceStatus.PRESENT, expectedVersion: 0, idempotencyKey: `bench-att-${benchTag}-${idx}` },
+          item.actor,
+        ),
+    })),
+    ...topUpTargets.map((item, idx) => ({
+      kind: 'write-topup',
+      run: () =>
+        finance.topUpWallet(
+          {
+            parentId: item.parentId,
+            amount: 200_000,
+            method: PaymentMethod.CASH,
+            idempotencyKey: `bench-top-${benchTag}-${idx}`,
+          },
+          item.actor,
+        ),
+    })),
+  ];
+
+  const mixStart = performance.now();
+  let ssiRetries = 0;
+  const mixResults = await Promise.all(
+    mixTasks.map(async (t) => {
+      const t0 = performance.now();
+      try {
+        await t.run();
+      } catch (err) {
+        const isSsi503 =
+          err instanceof Error &&
+          err.name === 'ServiceUnavailableException';
+        if (!isSsi503) {
+          throw err;
+        }
+        ssiRetries += 1;
+        await t.run();
+      }
+      return { kind: t.kind, ms: performance.now() - t0 };
+    }),
+  );
+  const mixWallMs = performance.now() - mixStart;
+  const mixSorted = mixResults.map((r) => r.ms).sort((a, b) => a - b);
+
+  elDelay.disable();
+  const memEnd = process.memoryUsage();
+  const cpus = os.cpus();
+  const pgVersionRows = await prisma.$queryRaw<Array<{ version: string }>>`SELECT version()`;
+
+  process.stdout.write('\n=== P7 20-PARALLEL MIXED WORKLOAD & RESOURCE TELEMETRY ===\n');
+  process.stdout.write(
+    `ENV | cpu="${cpus[0]?.model ?? 'unknown'} (${cpus.length} logical cores)" | ramTotalMB=${Math.round(os.totalmem() / 1048576)} | node=${process.version} | pg="${pgVersionRows[0]?.version ?? 'unknown'}"\n`,
+  );
+  process.stdout.write(
+    `MIX_20_PARALLEL | ops=${mixResults.length} | reads=16 | writes=4 | ssi503ClientRetries=${ssiRetries} | wall=${mixWallMs.toFixed(2)}ms | p50=${percentile(mixSorted, 50).toFixed(2)}ms | p95=${percentile(mixSorted, 95).toFixed(2)}ms | max=${percentile(mixSorted, 100).toFixed(2)}ms\n`,
+  );
+  process.stdout.write(
+    `EVENT_LOOP_DELAY | p50=${(elDelay.percentile(50) / 1e6).toFixed(2)}ms | p95=${(elDelay.percentile(95) / 1e6).toFixed(2)}ms | max=${(elDelay.max / 1e6).toFixed(2)}ms\n`,
+  );
+  process.stdout.write(
+    `MEMORY_USAGE | startHeapMB=${(memStart.heapUsed / 1048576).toFixed(2)} | endHeapMB=${(memEnd.heapUsed / 1048576).toFixed(2)} | startRssMB=${(memStart.rss / 1048576).toFixed(2)} | endRssMB=${(memEnd.rss / 1048576).toFixed(2)}\n`,
+  );
 
   await prisma.$disconnect();
 }

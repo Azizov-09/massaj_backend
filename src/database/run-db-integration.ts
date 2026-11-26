@@ -54,13 +54,13 @@ function main(): void {
     `[test:integration] Verified target user=${target.username}, host=${target.host}, port=${target.port}, db=${target.databaseName} (Redis disabled)\n`,
   );
 
-  // Strip REDIS_URL in child environment so integration tests never touch Redis
+  // Force REDIS_URL empty (rather than deleting) so Nest ConfigModule/dotenv never loads .env REDIS_URL
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_ENV: 'test',
     DATABASE_URL: target.databaseUrl,
+    REDIS_URL: '',
   };
-  delete childEnv.REDIS_URL;
 
   const result = spawnSync(
     process.execPath,

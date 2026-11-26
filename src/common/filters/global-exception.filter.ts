@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { Response } from 'express';
 import { DomainErrorCode } from '../errors/domain-codes';
 import { RequestWithId, resolveOrCreateRequestId } from '../middleware/request-id.middleware';
+import { redactSensitiveText } from '../utils/redaction.util';
 
 const STATUS_DEFAULT_CODE: Record<number, string> = {
   [HttpStatus.BAD_REQUEST]: DomainErrorCode.VALIDATION_ERROR,
@@ -33,6 +34,19 @@ function defaultCodeForStatus(status: number): string {
 
 function defaultUzbekMessageForStatus(status: number): string {
   return STATUS_DEFAULT_MESSAGE[status] ?? 'Ichki server xatoligi yuz berdi';
+}
+
+function extractExpressHttpError(exception: unknown): { status: number; type?: string } | null {
+  if (!exception || typeof exception !== 'object') return null;
+  const obj = exception as { status?: unknown; statusCode?: unknown; type?: unknown };
+  const rawStatus = typeof obj.status === 'number' ? obj.status : obj.statusCode;
+  if (typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 500) {
+    return {
+      status: rawStatus,
+      type: typeof obj.type === 'string' ? obj.type : undefined,
+    };
+  }
+  return null;
 }
 
 function isPgCheckOrConstraintError(exception: unknown): boolean {
@@ -93,8 +107,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       }
       if (status >= 500) {
         this.logger.error(
-          `[${requestId}] ${request.method} ${request.url} - ${exception.message}`,
-          exception.stack,
+          `[${requestId}] ${request.method} ${request.url} - ${redactSensitiveText(exception.message)}`,
+          exception.stack ? redactSensitiveText(exception.stack) : undefined,
         );
       }
       response.status(status).json(safeBody);
@@ -136,11 +150,24 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       status = HttpStatus.CONFLICT;
       code = DomainErrorCode.DATABASE_CONSTRAINT_CONFLICT;
       message = "Ma'lumotlar yaxlitligi cheklovi buzildi";
+    } else {
+      const expressErr = extractExpressHttpError(exception);
+      if (expressErr?.status === HttpStatus.PAYLOAD_TOO_LARGE || expressErr?.type === 'entity.too.large') {
+        status = HttpStatus.PAYLOAD_TOO_LARGE;
+        code = DomainErrorCode.BAD_REQUEST;
+        message = "So'rov hajmi belgilangan chegaradan katta";
+      } else if (expressErr?.status === HttpStatus.BAD_REQUEST && expressErr.type === 'entity.parse.failed') {
+        status = HttpStatus.BAD_REQUEST;
+        code = DomainErrorCode.VALIDATION_ERROR;
+        message = "JSON so'rov tanasi noto'g'ri formatda";
+      }
     }
 
     this.logger.error(
-      `[${requestId}] ${request.method} ${request.url} - ${exception instanceof Error ? exception.message : 'Unknown error'}`,
-      exception instanceof Error ? exception.stack : undefined,
+      `[${requestId}] ${request.method} ${request.url} - ${redactSensitiveText(
+        exception instanceof Error ? exception.message : 'Unknown error',
+      )}`,
+      exception instanceof Error && exception.stack ? redactSensitiveText(exception.stack) : undefined,
     );
 
     response.status(status).json({

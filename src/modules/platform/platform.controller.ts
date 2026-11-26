@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -17,7 +17,7 @@ export class PlatformController {
   @ApiOperation({ summary: 'List Legal / Medical Consents For Child' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
   @ApiResponse({ status: 200, description: 'List of recorded consents.' })
-  consents(@Param('childId') id: string, @CurrentUser() user: RequestUser) {
+  consents(@Param('childId', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser) {
     return this.platform.consents(id, user);
   }
 
@@ -26,7 +26,7 @@ export class PlatformController {
   @ApiOperation({ summary: 'Record Consent Agreement' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
   @ApiResponse({ status: 201, description: 'Consent recorded.' })
-  consent(@Param('childId') id: string, @Body() dto: RecordConsentDto, @CurrentUser() user: RequestUser) {
+  consent(@Param('childId', ParseUUIDPipe) id: string, @Body() dto: RecordConsentDto, @CurrentUser() user: RequestUser) {
     return this.platform.recordConsent(id, dto, user);
   }
 
@@ -35,15 +35,15 @@ export class PlatformController {
   @ApiOperation({ summary: 'Update / Revoke Consent Status' })
   @ApiParam({ name: 'id', description: 'Consent record UUID' })
   @ApiResponse({ status: 200, description: 'Consent status updated.' })
-  updateConsent(@Param('id') id: string, @Body() dto: UpdateConsentDto, @CurrentUser() user: RequestUser) {
+  updateConsent(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateConsentDto, @CurrentUser() user: RequestUser) {
     return this.platform.updateConsent(id, dto, user);
   }
 
   @Get('children/:childId/documents')
   @ApiOperation({ summary: 'List Documents Uploaded For Child' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
-  @ApiResponse({ status: 200, description: 'List of registered documents.' })
-  documents(@Param('childId') id: string, @CurrentUser() user: RequestUser) {
+  @ApiResponse({ status: 200, description: 'List of registered documents (private storage key redacted).' })
+  documents(@Param('childId', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser) {
     return this.platform.documents(id, user);
   }
 
@@ -52,15 +52,15 @@ export class PlatformController {
   @ApiOperation({ summary: 'Register Child Medical Document Metadata' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
   @ApiResponse({ status: 201, description: 'Document registered.' })
-  addDocument(@Param('childId') id: string, @Body() dto: CreateDocumentDto, @CurrentUser() user: RequestUser) {
+  addDocument(@Param('childId', ParseUUIDPipe) id: string, @Body() dto: CreateDocumentDto, @CurrentUser() user: RequestUser) {
     return this.platform.registerDocument(id, dto, user);
   }
 
   @Get('documents/:id')
-  @ApiOperation({ summary: 'Get Document Details / Download Key' })
+  @ApiOperation({ summary: 'Get Document Metadata (Private storage key protected)' })
   @ApiParam({ name: 'id', description: 'Document UUID' })
-  @ApiResponse({ status: 200, description: 'Document details.' })
-  document(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+  @ApiResponse({ status: 200, description: 'Document metadata.' })
+  document(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser) {
     return this.platform.document(id, user);
   }
 

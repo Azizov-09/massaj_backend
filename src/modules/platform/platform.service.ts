@@ -96,10 +96,17 @@ export class PlatformService {
 
   async documents(childId: string, user: RequestUser) {
     await this.access.assertChildAccess(user, childId);
-    return this.prisma.document.findMany({
+    const docs = await this.prisma.document.findMany({
       where: { childId },
       select: { id: true, name: true, mimeType: true, size: true, type: true, createdAt: true, parentId: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 100,
     });
+    return docs.map((doc) => ({
+      ...doc,
+      hasFile: true,
+      storageProtected: true,
+    }));
   }
 
   async registerDocument(childId: string, dto: CreateDocumentDto, user: RequestUser) {
@@ -122,7 +129,16 @@ export class PlatformService {
           description: `Registered private ${doc.type} document`,
         },
       });
-      return { id: doc.id, name: doc.name, mimeType: doc.mimeType, size: doc.size, type: doc.type, createdAt: doc.createdAt };
+      return {
+        id: doc.id,
+        name: doc.name,
+        mimeType: doc.mimeType,
+        size: doc.size,
+        type: doc.type,
+        createdAt: doc.createdAt,
+        hasFile: true,
+        storageProtected: true,
+      };
     });
   }
 
@@ -130,7 +146,16 @@ export class PlatformService {
     const doc = await this.prisma.document.findUnique({ where: { id } });
     if (!doc) throw new NotFoundException('Document not found');
     await this.access.assertChildAccess(user, doc.childId);
-    return { id: doc.id, name: doc.name, fileKey: doc.fileKey, mimeType: doc.mimeType, size: doc.size, type: doc.type, createdAt: doc.createdAt };
+    return {
+      id: doc.id,
+      name: doc.name,
+      mimeType: doc.mimeType,
+      size: doc.size,
+      type: doc.type,
+      createdAt: doc.createdAt,
+      hasFile: Boolean(doc.fileKey),
+      storageProtected: true,
+    };
   }
 
   async getSettings() {

@@ -1,4 +1,10 @@
-import { ArgumentsHost, BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  ArgumentsHost,
+  BadRequestException,
+  ConflictException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GlobalExceptionFilter } from './global-exception.filter';
 
@@ -119,6 +125,52 @@ describe('GlobalExceptionFilter', () => {
         statusCode: 409,
         code: 'DATABASE_CONSTRAINT_CONFLICT',
         requestId: 'req-deadlock-40p01',
+      }),
+    );
+  });
+
+  it('redacts connection strings, bearer tokens, and passwords in error logs and hides internals from 500 HTTP responses', () => {
+    const loggerSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const filter = new GlobalExceptionFilter();
+    const { host, status, json } = makeHost('req-leak-500');
+
+    const leaky = new Error(
+      'Failed postgresql://p3b_tester:SecretPass123@127.0.0.1:5432/massaj with Bearer jwt.abc.xyz',
+    );
+    filter.catch(leaky, host);
+
+    expect(status).toHaveBeenCalledWith(500);
+    const responseBody = JSON.stringify(json.mock.calls[0][0]);
+    expect(responseBody).not.toContain('SecretPass123');
+    expect(responseBody).not.toContain('jwt.abc.xyz');
+    expect(responseBody).not.toContain('postgresql://');
+
+    const logged = loggerSpy.mock.calls.map((c) => c.join(' ')).join(' ');
+    expect(logged).not.toContain('SecretPass123');
+    expect(logged).not.toContain('jwt.abc.xyz');
+    expect(logged).toContain('postgresql://[REDACTED]@127.0.0.1:5432/massaj');
+    expect(logged).toContain('Bearer [REDACTED]');
+
+    loggerSpy.mockRestore();
+  });
+
+  it('maps Express PayloadTooLargeError (status 413) to HTTP 413 without converting to 500', () => {
+    const filter = new GlobalExceptionFilter();
+    const { host, status, json } = makeHost('req-413-limit');
+
+    const payloadErr = Object.assign(new Error('request entity too large'), {
+      status: 413,
+      statusCode: 413,
+      type: 'entity.too.large',
+    });
+    filter.catch(payloadErr, host);
+
+    expect(status).toHaveBeenCalledWith(413);
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 413,
+        code: 'BAD_REQUEST',
+        requestId: 'req-413-limit',
       }),
     );
   });
