@@ -82,7 +82,7 @@ export class NotificationsService {
 
     const presented = this.presentNotification(notification);
     if (tx === this.prisma) {
-      this.realtime?.emitToUser(input.userId, 'notification:new', presented);
+      void this.realtime?.emitToUser(input.userId, 'notification:new', presented);
     }
 
     if (input.allowSms && (await this.allowsSms(input.userId, input.type, tx))) {
@@ -107,7 +107,7 @@ export class NotificationsService {
   }
 
   emitRealtimeNotification(recipientUserId: string, notification: unknown): void {
-    this.realtime?.emitToUser(recipientUserId, 'notification:new', notification);
+    void this.realtime?.emitToUser(recipientUserId, 'notification:new', notification);
   }
 
   async listForUser(recipientUserId: string, page = 1, limit = 20) {

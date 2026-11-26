@@ -1,17 +1,26 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Job } from 'bullmq';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
+import { Job, UnrecoverableError } from 'bullmq';
 import { NotificationDeliveryStatus, OutboxStatus } from '@prisma/client';
+import { redactErrorMessage } from '../../common/utils/redaction.util';
 import { PrismaService } from '../../database/prisma.service';
 import { HttpSmsProvider } from '../sms/http-sms.provider';
 import { OutboxJob } from './outbox.service';
 
 @Processor('outbox')
 export class OutboxProcessor extends WorkerHost {
+  private readonly logger = new Logger(OutboxProcessor.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly sms: HttpSmsProvider,
   ) {
     super();
+  }
+
+  @OnWorkerEvent('error')
+  onWorkerError(error: Error): void {
+    this.logger.error(`BullMQ outbox worker error (non-fatal): ${redactErrorMessage(error)}`);
   }
 
   async process(job: Job<OutboxJob>): Promise<void> {
@@ -20,7 +29,7 @@ export class OutboxProcessor extends WorkerHost {
 
     try {
       if (event.eventType !== 'SEND_SMS_NOTIFICATION') {
-        throw new Error(`Unsupported outbox event type: ${event.eventType}`);
+        throw new UnrecoverableError(`Unsupported outbox event type: ${event.eventType}`);
       }
       await this.sendSms(event.payload);
       await this.prisma.outboxEvent.update({
@@ -28,11 +37,12 @@ export class OutboxProcessor extends WorkerHost {
         data: { status: OutboxStatus.PROCESSED, processedAt: new Date(), lastError: null },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Outbox processing failed';
+      const message = redactErrorMessage(error, 'Outbox processing failed');
+      const permanent = error instanceof UnrecoverableError;
       await this.prisma.outboxEvent.update({
         where: { id: event.id },
         data: {
-          status: job.attemptsMade >= 2 ? OutboxStatus.FAILED : OutboxStatus.PENDING,
+          status: permanent || job.attemptsMade >= 2 ? OutboxStatus.FAILED : OutboxStatus.PENDING,
           availableAt: new Date(Date.now() + 60_000),
           lastError: message,
         },
@@ -42,7 +52,9 @@ export class OutboxProcessor extends WorkerHost {
   }
 
   private async sendSms(payload: unknown): Promise<void> {
-    if (!this.hasNotificationId(payload)) throw new Error('Malformed SMS outbox payload');
+    if (!this.hasNotificationId(payload)) {
+      throw new UnrecoverableError('Malformed SMS outbox payload');
+    }
     const delivery = await this.prisma.notificationDelivery.findFirst({
       where: {
         notificationId: payload.notificationId,
@@ -87,7 +99,7 @@ export class OutboxProcessor extends WorkerHost {
         data: {
           status: NotificationDeliveryStatus.FAILED,
           failedAt: new Date(),
-          failureReason: error instanceof Error ? error.message : 'SMS delivery failed',
+          failureReason: redactErrorMessage(error, 'SMS delivery failed'),
         },
       });
       throw error;

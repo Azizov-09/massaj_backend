@@ -1,33 +1,34 @@
 import {
-  WebSocketGateway,
-  WebSocketServer,
+  ConnectedSocket,
   OnGatewayConnection,
   OnGatewayDisconnect,
   SubscribeMessage,
-  ConnectedSocket,
+  WebSocketGateway,
+  WebSocketServer,
   WsException,
 } from '@nestjs/websockets';
-import { Server, Socket } from 'socket.io';
-import { JwtService } from '@nestjs/jwt';
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { UserStatus } from '@prisma/client';
+import { Server, Socket } from 'socket.io';
+import { allowTrustedFrontendOrigin } from '../../common/utils/http-config.util';
+import { redactErrorMessage } from '../../common/utils/redaction.util';
 import { AppConfiguration } from '../../config/configuration';
 import { PrismaService } from '../../database/prisma.service';
-import { allowTrustedFrontendOrigin } from '../../common/utils/http-config.util';
 
-interface JwtPayload { sub: string; sid: string; role: string; tv: number; exp: number; }
+interface JwtPayload {
+  sub: string;
+  sid: string;
+  role: string;
+  tv: number;
+  exp: number;
+}
 
-/**
- * WebSocket gateway for real-time in-app notifications.
- *
- * Authentication: Client passes the access token through handshake auth or Authorization header.
- * Never trust client-supplied userId — always derive from the verified JWT.
- *
- * Each authenticated socket is joined to a room named after its userId,
- * allowing targeted broadcasts from any service using `emitToUser`.
- */
 interface SocketData {
   userId?: string;
+  sessionId?: string;
+  tokenVersion?: number;
 }
 
 interface AuthenticatedSocket extends Socket {
@@ -44,7 +45,8 @@ interface AuthenticatedSocket extends Socket {
 export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer() server!: Server;
 
-  private readonly userSockets = new Map<string, Set<string>>();
+  private readonly logger = new Logger(RealtimeGateway.name);
+  private readonly userSockets = new Map<string, Set<AuthenticatedSocket>>();
   private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
@@ -74,6 +76,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
 
       const payload = await this.jwt.verifyAsync<JwtPayload>(token, {
         secret: this.config.getOrThrow('jwt.accessSecret', { infer: true }),
+        algorithms: ['HS256'],
       });
       if (!payload.sid) throw new WsException('Access token is not bound to a session');
       const [user, session] = await Promise.all([
@@ -97,15 +100,17 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       ) {
         throw new WsException('Session is no longer valid');
       }
-      // Associate socket with userId room
+
       client.data.userId = payload.sub;
+      client.data.sessionId = payload.sid;
+      client.data.tokenVersion = payload.tv;
       await client.join(`user:${payload.sub}`);
 
-      const existing = this.userSockets.get(payload.sub) ?? new Set();
-      existing.add(client.id);
+      const existing = this.userSockets.get(payload.sub) ?? new Set<AuthenticatedSocket>();
+      existing.add(client);
       this.userSockets.set(payload.sub, existing);
 
-      const expiresInMs = payload.exp * 1000 - Date.now();
+      const expiresInMs = Math.max(1000, payload.exp * 1000 - Date.now());
       const timer = setTimeout(() => client.disconnect(true), expiresInMs);
       timer.unref();
       this.expiryTimers.set(client.id, timer);
@@ -122,23 +127,91 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
     if (userId) {
       const sockets = this.userSockets.get(userId);
       if (sockets) {
-        sockets.delete(client.id);
+        sockets.delete(client);
         if (sockets.size === 0) this.userSockets.delete(userId);
       }
     }
   }
 
-  /**
-   * Emit a notification event to a specific user.
-   * Called from domain services after persisting the notification.
-   */
-  emitToUser(userId: string, event: string, data: unknown): void {
-    this.server.to(`user:${userId}`).emit(event, data);
+  disconnectUser(userId: string): void {
+    const sockets = this.userSockets.get(userId);
+    if (!sockets) return;
+    for (const sock of [...sockets]) {
+      sock.disconnect(true);
+      this.handleDisconnect(sock);
+    }
+  }
+
+  disconnectSession(sessionId: string): void {
+    for (const sockets of this.userSockets.values()) {
+      for (const sock of [...sockets]) {
+        if (sock.data.sessionId === sessionId) {
+          sock.disconnect(true);
+          this.handleDisconnect(sock);
+        }
+      }
+    }
   }
 
   /**
-   * Ping handler for client-side keep-alive.
+   * Re-authorizes active user & session status in DB before delivering realtime payloads.
+   * Disconnects any sockets whose session was revoked, user archived/deactivated, or tokenVersion bumped.
    */
+  async emitToUser(userId: string, event: string, data: unknown): Promise<void> {
+    const sockets = this.userSockets.get(userId);
+    if (!sockets || sockets.size === 0) {
+      return;
+    }
+
+    try {
+      const sessionIds = [...sockets]
+        .map((s) => s.data.sessionId)
+        .filter((sid): sid is string => typeof sid === 'string');
+
+      const [user, activeSessions] = await Promise.all([
+        this.prisma.user.findUnique({
+          where: { id: userId },
+          select: { status: true, tokenVersion: true },
+        }),
+        sessionIds.length > 0
+          ? this.prisma.userSession.findMany({
+              where: {
+                id: { in: sessionIds },
+                userId,
+                revokedAt: null,
+                expiresAt: { gt: new Date() },
+              },
+              select: { id: true },
+            })
+          : Promise.resolve([]),
+      ]);
+
+      if (!user || user.status !== UserStatus.ACTIVE) {
+        this.disconnectUser(userId);
+        return;
+      }
+
+      const validSessionSet = new Set(activeSessions.map((s) => s.id));
+      let hasValidSocket = false;
+      for (const sock of [...sockets]) {
+        const sid = sock.data.sessionId;
+        const tv = sock.data.tokenVersion;
+        if (!sid || !validSessionSet.has(sid) || tv !== user.tokenVersion) {
+          sock.disconnect(true);
+          this.handleDisconnect(sock);
+        } else {
+          hasValidSocket = true;
+        }
+      }
+
+      if (hasValidSocket && this.server) {
+        this.server.to(`user:${userId}`).emit(event, data);
+      }
+    } catch (error) {
+      this.logger.warn(`Realtime delivery authorization check failed: ${redactErrorMessage(error)}`);
+    }
+  }
+
   @SubscribeMessage('ping')
   handlePing(@ConnectedSocket() client: Socket): void {
     client.emit('pong', { ts: Date.now() });

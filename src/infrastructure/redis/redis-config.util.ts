@@ -7,6 +7,22 @@ export interface RedisConnectionOptions {
   tls?: Record<string, never>;
 }
 
+export interface BullMqRedisOptions {
+  connection: RedisConnectionOptions & {
+    maxRetriesPerRequest: null;
+    enableReadyCheck: true;
+    retryStrategy: (times: number) => number | null;
+  };
+  prefix: string;
+}
+
+export function boundedRedisRetryStrategy(times: number, maxRetries = 10): number | null {
+  if (times > maxRetries) {
+    return null;
+  }
+  return Math.min(times * 200, 3000);
+}
+
 export function parseRedisConnectionOptions(redisUrl: string): RedisConnectionOptions {
   let url: URL;
   try {
@@ -46,6 +62,20 @@ export function parseRedisConnectionOptions(redisUrl: string): RedisConnectionOp
     password: url.password ? decodeURIComponent(url.password) : undefined,
     db,
     tls: url.protocol === 'rediss:' ? {} : undefined,
+  };
+}
+
+export function buildBullMqConnectionConfig(redisUrl: string, prefix = 'massaj'): BullMqRedisOptions {
+  const base = parseRedisConnectionOptions(redisUrl);
+  const safePrefix = prefix.trim() || 'massaj';
+  return {
+    connection: {
+      ...base,
+      maxRetriesPerRequest: null,
+      enableReadyCheck: true,
+      retryStrategy: (times: number) => boundedRedisRetryStrategy(times),
+    },
+    prefix: safePrefix,
   };
 }
 

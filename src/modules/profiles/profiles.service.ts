@@ -1,14 +1,18 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Role, SpecialistStatus, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { presentLinkedChild } from '../../common/presenters/child.presenter';
 import { PrismaService } from '../../database/prisma.service';
+import { RealtimeGateway } from '../../infrastructure/realtime/realtime.gateway';
 import { normalizeUzbekPhone } from '../../common/utils/phone.util';
 import { CreateParentDto, CreateSpecialistDto, UpdateParentDto, UpdateSpecialistDto } from './dto/profiles.dto';
 
 @Injectable()
 export class ProfilesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly realtime?: RealtimeGateway,
+  ) {}
 
   async createParent(dto: CreateParentDto, actorId: string) {
     let phone: string;
@@ -434,7 +438,7 @@ export class ProfilesService {
     actorId: string,
     action: string,
   ) {
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.specialist.findUnique({
         where: { id },
         select: { status: true, userId: true },
@@ -477,6 +481,8 @@ export class ProfilesService {
       });
       return item;
     });
+    this.realtime?.disconnectUser(updated.user.id);
+    return updated;
   }
 
   private async transitionParentStatus(
@@ -485,7 +491,7 @@ export class ProfilesService {
     actorId: string,
     action: string,
   ) {
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.parent.findUnique({
         where: { id },
         select: { userId: true, user: { select: { status: true } } },
@@ -520,5 +526,7 @@ export class ProfilesService {
       });
       return item;
     });
+    this.realtime?.disconnectUser(updated.user.id);
+    return updated;
   }
 }

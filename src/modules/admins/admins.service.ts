@@ -4,16 +4,21 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma, Role, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { PrismaService } from '../../database/prisma.service';
+import { RealtimeGateway } from '../../infrastructure/realtime/realtime.gateway';
 import { normalizeUzbekPhone } from '../../common/utils/phone.util';
 import { CreateAdminDto, UpdateAdminDto } from './dto/admin.dto';
 
 @Injectable()
 export class AdminsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly realtime?: RealtimeGateway,
+  ) {}
 
   async create(dto: CreateAdminDto, actorId: string) {
     let phone: string;
@@ -159,8 +164,9 @@ export class AdminsService {
       current.role === Role.SUPER_ADMIN &&
       ((dto.role !== undefined && dto.role !== Role.SUPER_ADMIN) ||
         (statusVal !== undefined && statusVal !== UserStatus.ACTIVE));
+    const securityChanged = Boolean(dto.role || statusVal || passwordHash);
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const updated = await this.prisma.$transaction(async (tx) => {
         if (removesSuperAdmin) {
           const activeSuperAdmins = await tx.user.count({
             where: { role: Role.SUPER_ADMIN, status: UserStatus.ACTIVE },
@@ -169,8 +175,7 @@ export class AdminsService {
             throw new ForbiddenException('The last active SUPER_ADMIN cannot be demoted or disabled');
           }
         }
-        const securityChanged = Boolean(dto.role || statusVal || passwordHash);
-        const updated = await tx.user.update({
+        const saved = await tx.user.update({
           where: { id },
           data: {
             ...(dto.fullName && { fullName: dto.fullName }),
@@ -201,11 +206,15 @@ export class AdminsService {
             action: 'ADMIN_UPDATED',
             entity: 'User',
             entityId: id,
-            description: `Updated admin profile: ${updated.fullName} (${updated.role})`,
+            description: `Updated admin profile: ${saved.fullName} (${saved.role})`,
           },
         });
-        return updated;
+        return saved;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      if (securityChanged) {
+        this.realtime?.disconnectUser(id);
+      }
+      return updated;
     } catch (err: unknown) {
       if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'P2002') {
         throw new ConflictException('Phone number is already registered');
@@ -256,7 +265,7 @@ export class AdminsService {
     if (admin.status === UserStatus.ARCHIVED && action !== 'ADMIN_RESTORED') {
       throw new ConflictException('Archived admin must be restored before changing status');
     }
-    return this.prisma.$transaction(async (tx) => {
+    const updated = await this.prisma.$transaction(async (tx) => {
       if (admin.role === Role.SUPER_ADMIN && status !== UserStatus.ACTIVE) {
         const activeSuperAdmins = await tx.user.count({
           where: { role: Role.SUPER_ADMIN, status: UserStatus.ACTIVE },
@@ -265,7 +274,7 @@ export class AdminsService {
           throw new ForbiddenException('The last active SUPER_ADMIN cannot be disabled or archived');
         }
       }
-      const updated = await tx.user.update({
+      const saved = await tx.user.update({
         where: { id },
         data: { status, tokenVersion: { increment: 1 } },
         select: { id: true, fullName: true, phone: true, role: true, status: true, updatedAt: true },
@@ -284,7 +293,9 @@ export class AdminsService {
           metadata: { from: admin.status, to: status },
         },
       });
-      return updated;
+      return saved;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    this.realtime?.disconnectUser(id);
+    return updated;
   }
 }

@@ -71,4 +71,61 @@ describe('RealtimeGateway session authentication', () => {
     expect(client.join).not.toHaveBeenCalled();
     expect(client.disconnect).toHaveBeenCalledWith(true);
   });
+
+  it('re-checks active user status and session at emitToUser time and disconnects revoked/archived sockets', async () => {
+    jwt.verifyAsync.mockResolvedValue({
+      sub: 'user-1',
+      sid: 'session-1',
+      tv: 2,
+      exp: Math.floor(Date.now() / 1000) + 60,
+    });
+    prisma.user.findUnique.mockResolvedValueOnce({ status: UserStatus.ACTIVE, tokenVersion: 2 });
+    prisma.userSession.findUnique.mockResolvedValueOnce({
+      userId: 'user-1',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const emitMock = jest.fn();
+    (gateway as unknown as { server: unknown }).server = {
+      to: jest.fn().mockReturnValue({ emit: emitMock }),
+    };
+
+    await gateway.handleConnection(client);
+
+    // Emit while session is still active -> delivers event
+    prisma.user.findUnique.mockResolvedValueOnce({ status: UserStatus.ACTIVE, tokenVersion: 2 });
+    (prisma as any).userSession.findMany = jest.fn().mockResolvedValueOnce([{ id: 'session-1' }]);
+    await gateway.emitToUser('user-1', 'notification:new', { id: 'n1' });
+    expect(emitMock).toHaveBeenCalledWith('notification:new', { id: 'n1' });
+
+    // User subsequently logged out / session revoked in DB -> next emit disconnects instead of delivering
+    emitMock.mockClear();
+    prisma.user.findUnique.mockResolvedValueOnce({ status: UserStatus.ACTIVE, tokenVersion: 3 });
+    (prisma as any).userSession.findMany.mockResolvedValueOnce([]);
+    await gateway.emitToUser('user-1', 'notification:new', { id: 'n2' });
+
+    expect(client.disconnect).toHaveBeenCalledWith(true);
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
+  it('proactively disconnects sockets when disconnectUser or disconnectSession is called', async () => {
+    jwt.verifyAsync.mockResolvedValue({
+      sub: 'user-2',
+      sid: 'session-2',
+      tv: 1,
+      exp: Math.floor(Date.now() / 1000) + 60,
+    });
+    prisma.user.findUnique.mockResolvedValue({ status: UserStatus.ACTIVE, tokenVersion: 1 });
+    prisma.userSession.findUnique.mockResolvedValue({
+      userId: 'user-2',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    await gateway.handleConnection(client);
+    gateway.disconnectUser('user-2');
+
+    expect(client.disconnect).toHaveBeenCalledWith(true);
+  });
 });

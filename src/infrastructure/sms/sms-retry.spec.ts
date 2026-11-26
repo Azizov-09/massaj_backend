@@ -1,7 +1,10 @@
+import { ConfigService } from '@nestjs/config';
 import { NotificationDeliveryStatus, OutboxStatus } from '@prisma/client';
+import { UnrecoverableError } from 'bullmq';
 import { OutboxProcessor } from '../outbox/outbox.processor';
+import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../../database/prisma.service';
-import { HttpSmsProvider } from './http-sms.provider';
+import { HttpSmsProvider, classifySmsHttpStatus } from './http-sms.provider';
 
 describe('SMS Delivery & Outbox Retry Policy', () => {
   let processor: OutboxProcessor;
@@ -161,5 +164,120 @@ describe('SMS Delivery & Outbox Retry Policy', () => {
         lastError: 'Unsupported outbox event type: ANNOUNCEMENT_PUBLISHED',
       }),
     });
+  });
+});
+
+describe('HttpSmsProvider timeouts, classification, retries & secret redaction', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  function makeProvider(maxRetries = 1) {
+    const config = {
+      getOrThrow: jest.fn((key: string) => {
+        if (key === 'sms.apiUrl') return 'https://sms.example.local/send';
+        if (key === 'sms.apiKey') return 'top-secret-sms-key-999';
+        if (key === 'sms.sender') return 'MASSAJ';
+        return '';
+      }),
+      get: jest.fn((key: string) => {
+        if (key === 'sms.timeoutMs') return 2500;
+        if (key === 'sms.maxRetries') return maxRetries;
+        return undefined;
+      }),
+    };
+    return new HttpSmsProvider(config as unknown as ConfigService<any>);
+  }
+
+  it('classifies HTTP 408/429/5xx as retryable and 400/401/403/422 as permanent', () => {
+    expect(classifySmsHttpStatus(408).retryable).toBe(true);
+    expect(classifySmsHttpStatus(429).retryable).toBe(true);
+    expect(classifySmsHttpStatus(503).retryable).toBe(true);
+    expect(classifySmsHttpStatus(400).retryable).toBe(false);
+    expect(classifySmsHttpStatus(401).retryable).toBe(false);
+    expect(classifySmsHttpStatus(422).retryable).toBe(false);
+  });
+
+  it('passes AbortSignal timeout and retries transient 503 responses to succeed', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ messageId: 'prov-ok-1' }),
+      });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const provider = makeProvider(1);
+    const result = await provider.send({ phone: '+998901234567', message: 'Salom' });
+
+    expect(result).toEqual({ providerMessageId: 'prov-ok-1' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [, reqInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(reqInit.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('throws UnrecoverableError immediately on permanent 400 without retrying and redacts leaked secrets', async () => {
+    const permanentFetch = jest.fn().mockResolvedValue({ ok: false, status: 400 });
+    globalThis.fetch = permanentFetch as unknown as typeof fetch;
+    const provider = makeProvider(2);
+
+    await expect(provider.send({ phone: '+998901234567', message: 'Test' })).rejects.toThrow(
+      UnrecoverableError,
+    );
+    expect(permanentFetch).toHaveBeenCalledTimes(1);
+
+    const leakyFetch = jest
+      .fn()
+      .mockRejectedValue(new Error('connect failed with apiKey=top-secret-sms-key-999'));
+    globalThis.fetch = leakyFetch as unknown as typeof fetch;
+    const zeroRetryProvider = makeProvider(0);
+
+    await expect(
+      zeroRetryProvider.send({ phone: '+998901234567', message: 'Test' }),
+    ).rejects.toThrow('SMS transient transport error');
+    try {
+      await zeroRetryProvider.send({ phone: '+998901234567', message: 'Test' });
+      throw new Error('Expected failure');
+    } catch (err) {
+      expect((err as Error).message).not.toContain('top-secret-sms-key-999');
+      expect((err as Error).message).toContain('[REDACTED]');
+    }
+  });
+});
+
+describe('OutboxService stale recovery and skip-locked batch dispatch', () => {
+  it('recovers stale retryable PROCESSING rows, marks exhausted rows FAILED, and enqueues claimed events', async () => {
+    const prisma: any = {
+      $transaction: jest.fn(async (ops: any[]) => Promise.all(ops)),
+      outboxEvent: {
+        updateMany: jest
+          .fn()
+          .mockResolvedValueOnce({ count: 1 })
+          .mockResolvedValueOnce({ count: 2 }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'evt-1' }]),
+    };
+    const queue: any = { add: jest.fn().mockResolvedValue(undefined) };
+    const service = new OutboxService(prisma as PrismaService, queue);
+
+    const summary = await service.dispatchPending(new Date('2026-11-25T10:00:00.000Z'));
+
+    expect(summary).toEqual({
+      exhausted: 1,
+      recovered: 2,
+      claimed: 1,
+      enqueued: 1,
+    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'dispatch',
+      { eventId: 'evt-1' },
+      expect.objectContaining({ jobId: 'evt-1', attempts: 3 }),
+    );
   });
 });

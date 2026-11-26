@@ -1,7 +1,7 @@
 import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { DatabaseHealthService } from '../../database/database-health.service';
 import { Public } from '../../common/decorators/public.decorator';
+import { DatabaseHealthService } from '../../database/database-health.service';
 import { RedisHealthService } from '../../infrastructure/redis/redis-health.service';
 
 @ApiTags('Health Probes')
@@ -13,22 +13,64 @@ export class HealthController {
   ) {}
 
   @Public()
+  @Get('live')
+  @ApiOperation({
+    summary: 'Process Liveness Probe',
+    description: 'Confirms Node.js event loop and HTTP server process are alive without external DB/Redis calls.',
+  })
+  @ApiResponse({ status: 200, description: 'Process is alive.' })
+  live() {
+    return {
+      status: 'ok',
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @Public()
+  @Get('ready')
+  @ApiOperation({
+    summary: 'System Readiness Probe',
+    description:
+      'Checks PostgreSQL connectivity and Prisma migration integrity. Redis is checked only when configured and marked optional so core API readiness is unaffected.',
+  })
+  @ApiResponse({ status: 200, description: 'Core API dependencies ready (PostgreSQL and migrations healthy).' })
+  @ApiResponse({ status: 503, description: 'Database unreachable or pending/failed migrations detected.' })
+  async ready() {
+    const [dbUp, migrations, redis] = await Promise.all([
+      this.database.isConnected(),
+      this.database.getMigrationStatus(),
+      this.redis.checkHealth(),
+    ]);
+
+    const payload = {
+      status: dbUp && migrations.healthy ? 'ok' : 'error',
+      database: dbUp ? 'up' : 'down',
+      migrations: {
+        status: migrations.healthy ? 'up' : 'error',
+        appliedCount: migrations.appliedCount,
+        unfinishedCount: migrations.unfinishedCount,
+      },
+      redis,
+      timestamp: new Date().toISOString(),
+    };
+
+    if (!dbUp || !migrations.healthy) {
+      throw new ServiceUnavailableException(payload);
+    }
+
+    return payload;
+  }
+
+  @Public()
   @Get()
   @ApiOperation({
-    summary: 'System Liveness & Readiness Probe',
-    description: 'Checks live TCP connectivity to PostgreSQL database and Redis cluster.',
+    summary: 'Default Health Probe (delegates to readiness)',
+    description: 'Checks PostgreSQL & migration readiness; optional Redis never fails core readiness.',
   })
-  @ApiResponse({ status: 200, description: 'All systems operational (PostgreSQL and Redis connected).' })
-  @ApiResponse({ status: 503, description: 'One or more subsystem dependencies are unreachable.' })
-  async check() {
-    const [database, redis] = await Promise.all([this.database.isConnected(), this.redis.isConnected()]);
-    if (!database || !redis) {
-      throw new ServiceUnavailableException({
-        status: 'error',
-        database: database ? 'connected' : 'disconnected',
-        redis: redis ? 'connected' : 'disconnected',
-      });
-    }
-    return { status: 'ok', database: 'connected', redis: 'connected' };
+  @ApiResponse({ status: 200, description: 'System operational.' })
+  @ApiResponse({ status: 503, description: 'Core database dependency is unavailable.' })
+  check() {
+    return this.ready();
   }
 }
