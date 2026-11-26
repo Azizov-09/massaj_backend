@@ -327,4 +327,30 @@ describe('AuthService refresh rotation, atomic lockouts & PATCH /auth/me (AUD-10
       service.updateMe('user-1', { phone: '+998901000002', currentPassword: 'StrongPass123!' }),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('disconnects realtime session on logout and disconnects entire user on logoutAll / changePassword', async () => {
+    jwt.verifyAsync.mockResolvedValue({ sub: 'user-1', sid: 'sess-99', role: Role.ADMIN, tv: 1 });
+    prisma.user.update.mockResolvedValue(user);
+    prisma.userSession.updateMany.mockResolvedValue({ count: 1 });
+
+    await service.logout('refresh-token-value');
+    expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sess-99', userId: 'user-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(realtime.disconnectSession).toHaveBeenCalledWith('sess-99');
+
+    await service.logoutAll('user-1');
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('user-1');
+
+    jest.clearAllMocks();
+    prisma.user.update.mockResolvedValue(user);
+    prisma.userSession.updateMany.mockResolvedValue({ count: 1 });
+    repository.findUserById.mockResolvedValue({
+      ...user,
+      passwordHash: validPasswordHash,
+    });
+    await service.changePassword('user-1', 'StrongPass123!', 'NewStrongPass456!');
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('user-1');
+  });
 });

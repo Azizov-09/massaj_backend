@@ -6,13 +6,21 @@ import { ProfilesService } from './profiles.service';
 describe('ProfilesService (AUD-08 Presenter & Owner-Specialist Link)', () => {
   let service: ProfilesService;
   let prisma: any;
+  let realtime: { disconnectUser: jest.Mock; disconnectSession: jest.Mock };
 
   beforeEach(() => {
-    prisma = {
-      parent: { findUnique: jest.fn() },
-      specialist: { findUnique: jest.fn(), findFirst: jest.fn() },
+    realtime = {
+      disconnectUser: jest.fn(),
+      disconnectSession: jest.fn(),
     };
-    service = new ProfilesService(prisma as PrismaService);
+    prisma = {
+      parent: { findUnique: jest.fn(), update: jest.fn() },
+      specialist: { findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
+      userSession: { updateMany: jest.fn() },
+      activityLog: { create: jest.fn() },
+      $transaction: jest.fn(async (cb: (tx: any) => Promise<unknown>) => cb(prisma)),
+    };
+    service = new ProfilesService(prisma as PrismaService, realtime as never);
   });
 
   it('getParent returns canonical parentId, authUserId, and flat Child DTOs without ChildParent.id collision', async () => {
@@ -152,5 +160,71 @@ describe('ProfilesService (AUD-08 Presenter & Owner-Specialist Link)', () => {
     const result = await service.specialistForUser('owner-user-1', Role.SUPER_ADMIN);
     expect(result.specialistId).toBe('spec-1');
     expect(result.authUserId).toBe('owner-user-1');
+  });
+
+  it('disconnects parent realtime sockets and revokes sessions on status change or archive', async () => {
+    prisma.parent.findUnique.mockResolvedValue({
+      userId: 'parent-auth-1',
+      user: { status: UserStatus.ACTIVE },
+    });
+    prisma.parent.update.mockResolvedValue({
+      id: 'parent-1',
+      user: { id: 'parent-auth-1', fullName: 'Malika', phone: '+998903000001', status: UserStatus.INACTIVE },
+      _count: { children: 1, payments: 0, transactions: 0 },
+    });
+
+    await service.updateParentStatus('parent-1', 'INACTIVE', 'actor-1');
+    expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'parent-auth-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('parent-auth-1');
+
+    jest.clearAllMocks();
+    prisma.parent.findUnique.mockResolvedValue({
+      userId: 'parent-auth-1',
+      user: { status: UserStatus.INACTIVE },
+    });
+    prisma.parent.update.mockResolvedValue({
+      id: 'parent-1',
+      user: { id: 'parent-auth-1', fullName: 'Malika', phone: '+998903000001', status: UserStatus.ARCHIVED },
+      _count: { children: 1, payments: 0, transactions: 0 },
+    });
+
+    await service.archiveParent('parent-1', 'actor-1');
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('parent-auth-1');
+  });
+
+  it('disconnects specialist realtime sockets and revokes sessions on status change, archive, and restore', async () => {
+    prisma.specialist.findUnique.mockResolvedValue({
+      status: SpecialistStatus.ACTIVE,
+      userId: 'spec-auth-1',
+    });
+    prisma.specialist.update.mockResolvedValue({
+      id: 'spec-1',
+      status: SpecialistStatus.INACTIVE,
+      user: { id: 'spec-auth-1', fullName: 'Dr. Ali', phone: '+998902000001', status: UserStatus.INACTIVE },
+    });
+
+    await service.updateSpecialistStatus('spec-1', 'INACTIVE', 'actor-1');
+    expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'spec-auth-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('spec-auth-1');
+
+    jest.clearAllMocks();
+    prisma.specialist.findUnique.mockResolvedValue({
+      status: SpecialistStatus.ARCHIVED,
+      userId: 'spec-auth-1',
+    });
+    prisma.specialist.update.mockResolvedValue({
+      id: 'spec-1',
+      status: SpecialistStatus.ACTIVE,
+      user: { id: 'spec-auth-1', fullName: 'Dr. Ali', phone: '+998902000001', status: UserStatus.ACTIVE },
+    });
+
+    await service.restoreSpecialist('spec-1', 'actor-1');
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('spec-auth-1');
   });
 });
