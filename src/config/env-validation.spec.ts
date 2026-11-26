@@ -19,6 +19,30 @@ describe('Environment Schema Validation (AUD-14)', () => {
     expect(value.SMS_ENABLED).toBe(false);
     expect(value.REQUEST_BODY_LIMIT).toBe('1mb');
     expect(value.DB_STATEMENT_TIMEOUT_MS).toBe(15000);
+    expect(value.COOKIE_SAMESITE).toBe('lax');
+  });
+
+  it('validates COOKIE_SAMESITE options and forbids none unless COOKIE_SECURE=true', () => {
+    expect(
+      environmentSchema.validate({ ...validDevBase, COOKIE_SAMESITE: 'strict' }).value.COOKIE_SAMESITE,
+    ).toBe('strict');
+    expect(
+      environmentSchema.validate({ ...validDevBase, COOKIE_SECURE: 'false', COOKIE_SAMESITE: 'none' }).error,
+    ).toBeDefined();
+    expect(
+      environmentSchema.validate({ ...validDevBase, COOKIE_SAMESITE: 'none' }).error,
+    ).toBeDefined();
+    expect(
+      environmentSchema.validate({ ...validDevBase, COOKIE_SAMESITE: 'invalid' }).error,
+    ).toBeDefined();
+
+    const allowedNone = environmentSchema.validate({
+      ...validDevBase,
+      COOKIE_SECURE: 'true',
+      COOKIE_SAMESITE: 'none',
+    });
+    expect(allowedNone.error).toBeUndefined();
+    expect(allowedNone.value.COOKIE_SAMESITE).toBe('none');
   });
 
   it('rejects identical access/refresh secrets and low-entropy or placeholder secrets', () => {

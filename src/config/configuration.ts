@@ -7,7 +7,7 @@ export interface AppConfiguration {
   trustProxy: boolean | number;
   requestBodyLimit: string;
   jwt: { accessSecret: string; refreshSecret: string; accessExpiresIn: string; refreshExpiresIn: string };
-  cookies: { domain?: string; secure: boolean };
+  cookies: { domain?: string; secure: boolean; sameSite: 'lax' | 'strict' | 'none' };
   redisUrl?: string;
   redisPrefix: string;
   features: {
@@ -50,6 +50,17 @@ export default (): AppConfiguration => {
   const isProd = nodeEnv === 'production';
   const redisUrl = process.env.REDIS_URL?.trim() || undefined;
   const redisEnabled = Boolean(redisUrl);
+  const cookieSecure = isProd || process.env.COOKIE_SECURE === 'true';
+  const rawSameSite = process.env.COOKIE_SAMESITE?.trim().toLowerCase();
+  let cookieSameSite: 'lax' | 'strict' | 'none' = 'lax';
+  if (rawSameSite === 'strict') {
+    cookieSameSite = 'strict';
+  } else if (rawSameSite === 'none') {
+    if (!cookieSecure) {
+      throw new Error('COOKIE_SAMESITE=none requires COOKIE_SECURE=true');
+    }
+    cookieSameSite = 'none';
+  }
 
   return {
     nodeEnv,
@@ -63,7 +74,11 @@ export default (): AppConfiguration => {
       accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN ?? '15m',
       refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN ?? '7d',
     },
-    cookies: { domain: process.env.COOKIE_DOMAIN || undefined, secure: process.env.COOKIE_SECURE === 'true' },
+    cookies: {
+      domain: process.env.COOKIE_DOMAIN || undefined,
+      secure: cookieSecure,
+      sameSite: cookieSameSite,
+    },
     redisUrl,
     redisPrefix: process.env.REDIS_PREFIX?.trim() || 'massaj',
     features: {

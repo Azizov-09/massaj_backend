@@ -50,6 +50,18 @@ export const environmentSchema = Joi.object({
     is: 'production',
     then: Joi.valid(true).required(),
   }),
+  COOKIE_SAMESITE: Joi.string()
+    .trim()
+    .lowercase()
+    .valid('lax', 'strict', 'none')
+    .default('lax')
+    .when('COOKIE_SECURE', {
+      is: true,
+      then: Joi.optional(),
+      otherwise: Joi.invalid('none').messages({
+        'any.invalid': 'COOKIE_SAMESITE=none requires COOKIE_SECURE=true',
+      }),
+    }),
   REDIS_URL: Joi.string().uri({ scheme: ['redis', 'rediss'] }).allow('').optional(),
   REDIS_PREFIX: Joi.string().pattern(/^[a-zA-Z0-9_-]{1,32}$/).default('massaj'),
   OUTBOX_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),

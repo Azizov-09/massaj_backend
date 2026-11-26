@@ -98,11 +98,12 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
     expect(mockAuthService.refresh).not.toHaveBeenCalled();
   });
 
-  it('sets secure + sameSite=none cookie flags when COOKIE_SECURE=true or production', async () => {
+  it('defaults sameSite=lax even when COOKIE_SECURE=true or production unless COOKIE_SAMESITE is configured', async () => {
     const prodConfig = {
       get: jest.fn((key: string) => {
         if (key === 'nodeEnv') return 'production';
         if (key === 'cookies.secure') return true;
+        if (key === 'cookies.sameSite') return 'lax';
         if (key === 'cookies.domain') return undefined;
         if (key === 'jwt.refreshExpiresIn') return '7d';
         return undefined;
@@ -125,9 +126,59 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
       expect.objectContaining({
         httpOnly: true,
         secure: true,
-        sameSite: 'none',
+        sameSite: 'lax',
         path: '/api/v1/auth',
       }),
+    );
+  });
+
+  it('sets sameSite=none only when COOKIE_SECURE=true and coerces insecure none safely to lax', async () => {
+    const crossSiteConfig = {
+      get: jest.fn((key: string) => {
+        if (key === 'nodeEnv') return 'production';
+        if (key === 'cookies.secure') return true;
+        if (key === 'cookies.sameSite') return 'none';
+        if (key === 'jwt.refreshExpiresIn') return '7d';
+        return undefined;
+      }),
+    } as unknown as ConfigService<any>;
+    const crossSiteController = new AuthController(mockAuthService as unknown as AuthService, crossSiteConfig);
+    mockAuthService.login.mockResolvedValue({
+      tokens: { accessToken: 'a1', refreshToken: 'r1' },
+      user: { id: 'u1', phone: '+998901234567' },
+    });
+    const crossSiteRes: any = { cookie: jest.fn() };
+    await crossSiteController.login(
+      { phone: '+998901234567', password: 'Password123!' },
+      { headers: {}, ip: '127.0.0.1' } as any,
+      crossSiteRes,
+    );
+    expect(crossSiteRes.cookie).toHaveBeenCalledWith(
+      'refresh_token',
+      'r1',
+      expect.objectContaining({ secure: true, sameSite: 'none' }),
+    );
+
+    const insecureConfig = {
+      get: jest.fn((key: string) => {
+        if (key === 'nodeEnv') return 'development';
+        if (key === 'cookies.secure') return false;
+        if (key === 'cookies.sameSite') return 'none';
+        if (key === 'jwt.refreshExpiresIn') return '7d';
+        return undefined;
+      }),
+    } as unknown as ConfigService<any>;
+    const insecureController = new AuthController(mockAuthService as unknown as AuthService, insecureConfig);
+    const insecureRes: any = { cookie: jest.fn() };
+    await insecureController.login(
+      { phone: '+998901234567', password: 'Password123!' },
+      { headers: {}, ip: '127.0.0.1' } as any,
+      insecureRes,
+    );
+    expect(insecureRes.cookie).toHaveBeenCalledWith(
+      'refresh_token',
+      'r1',
+      expect.objectContaining({ secure: false, sameSite: 'lax' }),
     );
   });
 

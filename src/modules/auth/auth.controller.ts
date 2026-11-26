@@ -140,7 +140,7 @@ export class AuthController {
 
   private cookieSecuritySettings(): {
     httpOnly: true;
-    sameSite: 'none' | 'lax';
+    sameSite: 'none' | 'lax' | 'strict';
     secure: boolean;
     path: string;
     domain?: string;
@@ -148,10 +148,19 @@ export class AuthController {
     const isProd = (this.config?.get('nodeEnv', { infer: true }) ?? process.env.NODE_ENV) === 'production';
     const configuredSecure = this.config?.get('cookies.secure', { infer: true }) ?? process.env.COOKIE_SECURE === 'true';
     const isSecure = isProd || configuredSecure;
+    const configuredSameSite =
+      this.config?.get('cookies.sameSite', { infer: true }) ??
+      (process.env.COOKIE_SAMESITE?.trim().toLowerCase() as 'lax' | 'strict' | 'none' | undefined);
+    const sameSite: 'none' | 'lax' | 'strict' =
+      configuredSameSite === 'strict'
+        ? 'strict'
+        : configuredSameSite === 'none' && isSecure
+          ? 'none'
+          : 'lax';
     const domain = this.config?.get('cookies.domain', { infer: true }) ?? process.env.COOKIE_DOMAIN;
     return {
       httpOnly: true,
-      sameSite: isSecure ? 'none' : 'lax',
+      sameSite,
       secure: isSecure,
       path: '/api/v1/auth',
       ...(domain ? { domain } : {}),
