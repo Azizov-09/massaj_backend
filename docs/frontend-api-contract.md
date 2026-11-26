@@ -422,6 +422,8 @@ All account status/archive transitions are server-authorized and audited. Securi
 | `409` | `VERSION_CONFLICT` | Stale `expectedVersion`; reload appointment and retry with new `idempotencyKey` |
 | `409` | `IDEMPOTENCY_KEY_CONFLICT` | Reused `idempotencyKey` with different request body |
 | `409` | `LEGACY_CHARGE_EXISTS` | Unreversed legacy `SESSION_CHARGE` exists without `AppointmentBillingState` |
+| `409` | `BILLING_STATE_MISSING` | `PRESENT -> ABSENT` blocked because legacy appointment lacks `AppointmentBillingState` (run backfill audit first) |
+| `409` | `BILLING_STATE_INCONSISTENT` | `AppointmentBillingState` pointer/status conflicts with ledger (`Transaction`); fail-closed without counter or wallet mutation |
 | `409` | `PRICE_SNAPSHOT_MISSING` / `ASSIGNMENT_REQUIRED` | Legacy appointment lacks assignment/price snapshot |
 | `409` | `ATTENDANCE_ALREADY_COMMITTED` | Status change blocked after attendance commit |
 | `409` | `ABSENT_ALREADY_RESCHEDULED` | Replacement slot exists; cannot re-open as `PRESENT` |
