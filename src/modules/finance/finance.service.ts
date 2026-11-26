@@ -17,7 +17,7 @@ import {
 import { DomainErrorCode } from '../../common/errors/domain-codes';
 import { IdempotencyService } from '../../common/idempotency/idempotency.service';
 import { acquireCanonicalAdvisoryLocks, walletLockKey } from '../../common/idempotency/idempotency.util';
-import { DEFAULT_CENTER_TIMEZONE, parseQueryRangeBound } from '../../common/time/center-time.util';
+import { assertMaxDateRangeSpan, DEFAULT_CENTER_TIMEZONE, parseQueryRangeBound } from '../../common/time/center-time.util';
 import { RequestUser } from '../../common/types/request-user.type';
 import { walletNetToFinancialState } from '../../common/utils/money.util';
 import { PrismaService } from '../../database/prisma.service';
@@ -712,6 +712,7 @@ export class FinanceService {
         message: "Boshlanish sanasi tugash sanasidan katta bo'lmasligi kerak",
       });
     }
+    assertMaxDateRangeSpan(fromBound?.utcInstant, toBound?.utcInstant);
     return {
       ...(fromBound ? { gte: fromBound.utcInstant } : {}),
       ...(toBound ? { lte: toBound.utcInstant } : {}),

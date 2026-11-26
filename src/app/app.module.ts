@@ -1,12 +1,13 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
-import { ConfigModule } from '@nestjs/config';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { ScheduleModule } from '@nestjs/schedule';
-import configuration from '../config/configuration';
+import configuration, { AppConfiguration } from '../config/configuration';
 import { environmentSchema } from '../config/env.validation';
 import { PrismaModule } from '../database/prisma.module';
 import { GlobalExceptionFilter } from '../common/filters/global-exception.filter';
+import { ConfiguredThrottlerGuard } from '../common/guards/configured-throttler.guard';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { IdempotencyModule } from '../common/idempotency/idempotency.module';
@@ -34,15 +35,25 @@ import { ServiceAssignmentsModule } from '../modules/service-assignments/service
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      ignoreEnvFile: process.env.NODE_ENV === 'test',
       load: [configuration],
       validationSchema: environmentSchema,
       validationOptions: { abortEarly: false },
     }),
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
+    ThrottlerModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<AppConfiguration>) => [
+        {
+          ttl: config.getOrThrow('throttle.ttl', { infer: true }),
+          limit: config.getOrThrow('throttle.limit', { infer: true }),
+        },
+      ],
+    }),
     ScheduleModule.forRoot(),
     PrismaModule,
     IdempotencyModule,
-    InfrastructureModule,
+    InfrastructureModule.forRoot(),
     AuthModule,
     ProfilesModule,
     ChildrenModule,
@@ -62,7 +73,7 @@ import { ServiceAssignmentsModule } from '../modules/service-assignments/service
   ],
   controllers: [RetiredRoutesController],
   providers: [
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: ConfiguredThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     { provide: APP_FILTER, useClass: GlobalExceptionFilter },

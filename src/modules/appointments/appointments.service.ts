@@ -22,6 +22,7 @@ import {
   isPrismaUniqueViolation,
 } from '../../common/idempotency/idempotency.util';
 import {
+  assertMaxDateRangeSpan,
   parseCalendarDate,
   parseLocalTime,
   parseQueryRangeBound,
@@ -511,6 +512,7 @@ export class AppointmentsService {
         message: "Boshlanish sanasi (from) tugash sanasidan (to) katta bo'lmasligi kerak",
       });
     }
+    assertMaxDateRangeSpan(fromBound?.utcInstant, toBound?.utcInstant);
 
     const scheduledDateFilter: Prisma.DateTimeNullableFilter = {};
     const startAtFilter: Prisma.DateTimeNullableFilter = {};

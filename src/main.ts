@@ -1,60 +1,48 @@
 import 'reflect-metadata';
 import { ClassSerializerInterceptor, Logger, ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { NestFactory, Reflector } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
+import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app/app.module';
+import { AppConfiguration } from './config/configuration';
 import { PrismaService } from './database/prisma.service';
-import { seedDatabase } from './database/seed';
 import { seedSuperAdmin } from './database/super-admin.seed';
-import { trustedFrontendOrigins } from './common/utils/http-config.util';
+import {
+  buildApiHelmetMiddleware,
+  buildCorsOptions,
+  buildSwaggerHelmetMiddleware,
+} from './common/utils/http-config.util';
+import { redactErrorMessage } from './common/utils/redaction.util';
 
 async function bootstrap(): Promise<void> {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
-  app.set('trust proxy', 1);
+  const configService = app.get<ConfigService<AppConfiguration>>(ConfigService);
+  const trustProxy = configService.getOrThrow('trustProxy', { infer: true });
+  const bodyLimit = configService.getOrThrow('requestBodyLimit', { infer: true });
+  const swaggerEnabled = configService.getOrThrow('features.swaggerEnabled', { infer: true });
+  const port = configService.getOrThrow('port', { infer: true });
 
+  app.set('trust proxy', trustProxy);
+  app.useBodyParser('json', { limit: bodyLimit });
+  app.useBodyParser('urlencoded', { limit: bodyLimit, extended: true });
   app.setGlobalPrefix('api/v1');
 
-  // Security HTTP Headers with CSP safe for Swagger UI
-  app.use(
-    helmet({
-      contentSecurityPolicy: {
-        directives: {
-          defaultSrc: [`'self'`],
-          styleSrc: [`'self'`, `'unsafe-inline'`],
-          imgSrc: [`'self'`, 'data:', 'validator.swagger.io'],
-          scriptSrc: [`'self'`, `'unsafe-inline'`, `'unsafe-eval'`],
-          upgradeInsecureRequests: null,
-        },
-      },
-      crossOriginEmbedderPolicy: false,
-    }),
-  );
+  // Strict CSP for all API routes; relaxed inline-script/style CSP scoped solely to /api/docs
+  const apiHelmet = buildApiHelmetMiddleware();
+  const swaggerHelmet = swaggerEnabled ? buildSwaggerHelmetMiddleware() : apiHelmet;
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (swaggerEnabled && (req.path === '/api/docs' || req.path.startsWith('/api/docs/'))) {
+      return swaggerHelmet(req, res, next);
+    }
+    return apiHelmet(req, res, next);
+  });
 
   app.use(cookieParser());
-
-  // Cross-Origin Resource Sharing (CORS) Policy
-  const isProd = process.env.NODE_ENV === 'production';
-  const allowedOrigins = trustedFrontendOrigins();
-
-  app.enableCors({
-    origin: allowedOrigins,
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: [
-      'Content-Type',
-      'Authorization',
-      'X-Requested-With',
-      'Accept',
-      'Origin',
-      'X-Request-Id',
-      'Idempotency-Key',
-    ],
-    exposedHeaders: ['X-Request-Id'],
-  });
+  app.enableCors(buildCorsOptions());
 
   // Strict Global Validation Pipe
   app.useGlobalPipes(
@@ -111,7 +99,6 @@ async function bootstrap(): Promise<void> {
     .addTag('Health Probes', 'PostgreSQL and Redis liveness and readiness probes')
     .build();
 
-  const swaggerEnabled = !isProd || process.env.SWAGGER_ENABLED === 'true';
   if (swaggerEnabled) {
     const document = SwaggerModule.createDocument(app, config);
     SwaggerModule.setup('api/docs', app, document, {
@@ -128,35 +115,21 @@ async function bootstrap(): Promise<void> {
   const prisma = app.get(PrismaService);
   prisma.enableShutdownHooks(app);
 
-  // Mock data is never created implicitly. It must be explicitly enabled for an
-  // approved development/test environment or loaded by the guarded reset tool.
-  const autoSeed = process.env.AUTO_SEED === 'true';
-  try {
-    const userCount = await prisma.user.count();
-    if (!isProd && autoSeed) {
-      logger.log(`[AutoSeed] Checking/seeding development database (autoSeed=${autoSeed}, currentUsers=${userCount})...`);
-      await seedDatabase(prisma);
-    } else if (!isProd && userCount === 0) {
-      logger.warn('[AutoSeed] Development database is empty. Run the guarded reset/seed command explicitly.');
-    } else if (isProd && userCount === 0) {
-      logger.warn('[AutoSeed] Production database has 0 users. Mock seeding is disabled in production for safety.');
-    }
-  } catch (err) {
-    logger.error('[AutoSeed] Error during initial database seed check:', err);
-  }
-
-  // Production creates only the configured Super Admin. In development this is
-  // idempotent and coexists with the deterministic seed identity.
+  // Runtime startup never auto-seeds demo/mock data; it only ensures the explicit
+  // env-configured SUPER_ADMIN bootstrap when SUPER_ADMIN_* secrets are provided.
   try {
     await seedSuperAdmin(prisma);
   } catch (err) {
-    logger.error('[SuperAdminSeed] Error during initial super admin seed check:', err);
+    logger.error(`[SuperAdminSeed] Error during initial super admin seed check: ${redactErrorMessage(err)}`);
   }
 
-  const port = Number(process.env.PORT ?? 3000);
   await app.listen(port, '0.0.0.0');
-  logger.log(`Server listening on port ${port}`);
+  logger.log(`Server listening on port ${port} (trustProxy=${String(trustProxy)})`);
   if (swaggerEnabled) logger.log(`Swagger documentation available at http://localhost:${port}/api/docs`);
 }
 
-void bootstrap();
+bootstrap().catch((err: unknown) => {
+  const logger = new Logger('Bootstrap');
+  logger.error(`Fatal startup error: ${redactErrorMessage(err)}`);
+  process.exit(1);
+});

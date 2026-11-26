@@ -349,3 +349,26 @@ export function parseQueryRangeBound(
     utcInstant: instant,
   };
 }
+
+export const MAX_QUERY_DATE_RANGE_DAYS = 1827; // ~5 years hard server upper bound
+
+export function assertMaxDateRangeSpan(
+  from: Date | undefined,
+  to: Date | undefined,
+  maxDays: number = MAX_QUERY_DATE_RANGE_DAYS,
+): void {
+  if (!from || !to) return;
+  if (from > to) {
+    throw new BadRequestException({
+      code: DomainErrorCode.INVALID_DATE_RANGE,
+      message: "Boshlanish sanasi tugash sanasidan katta bo'lmasligi kerak",
+    });
+  }
+  const maxSpanMs = maxDays * 86_400_000;
+  if (to.getTime() - from.getTime() > maxSpanMs) {
+    throw new BadRequestException({
+      code: DomainErrorCode.INVALID_DATE_RANGE,
+      message: `Sana oralig'i ${maxDays} kundan oshmasligi kerak`,
+    });
+  }
+}
