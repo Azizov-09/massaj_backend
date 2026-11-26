@@ -427,7 +427,13 @@ All account status/archive transitions are server-authorized and audited. Securi
 | `409` | `ABSENT_ALREADY_RESCHEDULED` | Replacement slot exists; cannot re-open as `PRESENT` |
 | `409` | `ASSIGNMENT_COMPLETED_EXCEEDED` / `ASSIGNMENT_CAPACITY_EXCEEDED` | Session quota exhausted |
 | `410` | `LEGACY_ATTENDANCE_RETIRED` / `LEGACY_CHARGES_RETIRED` / `LEGACY_APPOINTMENT_PATCH_RETIRED` | Use canonical P4/P5 routes |
-| `503` | `SERIALIZATION_RETRY_EXHAUSTED` | `Serializable` TX exhausted max 3 retries (`P2034`/`40P01`); safe to retry with same `idempotencyKey` |
+| `503` | `SERIALIZATION_RETRY_EXHAUSTED` | `Serializable` TX exhausted max 3 retries (`P2034`/`40P01`); `retryable: true` — safe to auto-retry with exact same `idempotencyKey` |
+
+#### Retry va Conflict qoidalari (Frontend Adapter majburiyati)
+- **`503 SERIALIZATION_RETRY_EXHAUSTED`**: **Avtomatik qayta urinish ruxsat (`max 3 marta`, exponential backoff + jitter bilan)**, lekin **aynan o'sha `idempotencyKey` va bir xil request body** saqlanishi shart (`POST /service-assignments`, `POST /service-assignments/:id/extend`, `POST /appointments`, `POST /appointments/:id/attendance`, `POST /payments/top-up`, `POST /payments`, `POST /payments/:id/refund`). 3 marta urinishdan keyin ham `503` qaytsa, backend xabari va `requestId` foydalanuvchiga ko'rsatiladi (pending amal state'i o'chirilmaydi, operator qayta urina oladi).
+- **`409 VERSION_CONFLICT`**: **Hech qachon avtomatik qayta urinilmaydi**. Stale `expectedVersion` sababli mijoz yangi appointment/assignment holatini serverdan qayta yuklashi (`reload`) va operator tasdig'idan keyin **yangi `idempotencyKey`** bilan yuborishi kerak.
+- **`409 IDEMPOTENCY_KEY_CONFLICT`**: **Hech qachon avtomatik qayta urinilmaydi**. Bir xil `idempotencyKey` boshqa payload bilan yuborilgan; so'rov to'xtatilib foydalanuvchiga aniq xato va `requestId` ko'rsatiladi.
+- **Refresh Cookie (`COOKIE_SAMESITE`)**: `COOKIE_SAMESITE` env o'zgaruvchisi (`lax | strict | none`, default `lax`) refresh cookie siyosatini boshqaradi. `COOKIE_SAMESITE=none` faqat `COOKIE_SECURE=true` (yoki `NODE_ENV=production`) bo'lganda ruxsat etiladi; cross-site deploy qilinmasa default `lax` saqlanadi.
 
 ---
 
