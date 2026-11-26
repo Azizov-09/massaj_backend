@@ -11,7 +11,7 @@ type DiagnosticCheck = {
   query: Prisma.Sql;
 };
 
-const checks: DiagnosticCheck[] = [
+export const DATA_INTEGRITY_CHECKS: DiagnosticCheck[] = [
   {
     name: 'orphanAppointments',
     description: 'Appointments missing a child, parent, specialist, service, or valid parent-child relation.',
@@ -247,6 +247,203 @@ const checks: DiagnosticCheck[] = [
       WHERE pw."netUZS" IS DISTINCT FROM COALESCE(l."ledgerNet", 0::bigint)
       ORDER BY pw."parentId" LIMIT 100`,
   },
+  {
+    name: 'coldParentsWithUnmaterializedWallets',
+    description: 'Parents with non-EXPENSE ledger transactions whose ParentWallet row does not yet exist.',
+    query: Prisma.sql`
+      SELECT t."parentId"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "Transaction" t
+      LEFT JOIN "ParentWallet" pw ON pw."parentId" = t."parentId"
+      WHERE t."parentId" IS NOT NULL
+        AND t."type" <> 'EXPENSE'
+        AND pw."id" IS NULL
+      GROUP BY t."parentId"
+      ORDER BY identifier LIMIT 100`,
+  },
+  {
+    name: 'multipleActiveChargesPerAppointment',
+    description: 'Appointments with more than one unreversed outgoing SESSION_CHARGE (double-billing indicator).',
+    query: Prisma.sql`
+      SELECT t."appointmentId"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "Transaction" t
+      WHERE t."appointmentId" IS NOT NULL
+        AND t."type" = 'SESSION_CHARGE'
+        AND t."direction" = 'OUT'
+        AND t."reversesId" IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM "Transaction" r WHERE r."reversesId" = t."id"
+        )
+      GROUP BY t."appointmentId"
+      HAVING COUNT(*) > 1
+      ORDER BY t."appointmentId" LIMIT 100`,
+  },
+  {
+    name: 'billingStateChargedInconsistencies',
+    description:
+      'AppointmentBillingState=CHARGED rows with null/missing/reversed activeChargeTransaction, amount mismatch, or parent/appointment mismatch.',
+    query: Prisma.sql`
+      SELECT bs."appointmentId"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "AppointmentBillingState" bs
+      JOIN "Appointment" a ON a."id" = bs."appointmentId"
+      LEFT JOIN "Transaction" t ON t."id" = bs."activeChargeTransactionId"
+      WHERE bs."status" = 'CHARGED'
+        AND (
+          bs."activeChargeTransactionId" IS NULL
+          OR t."id" IS NULL
+          OR t."type" <> 'SESSION_CHARGE'
+          OR t."direction" <> 'OUT'
+          OR t."reversesId" IS NOT NULL
+          OR t."appointmentId" IS DISTINCT FROM bs."appointmentId"
+          OR t."parentId" IS DISTINCT FROM a."parentId"
+          OR (bs."chargedAmount" IS NOT NULL AND t."amount" IS DISTINCT FROM bs."chargedAmount")
+          OR EXISTS (SELECT 1 FROM "Transaction" r WHERE r."reversesId" = t."id")
+        )
+      ORDER BY bs."appointmentId" LIMIT 100`,
+  },
+  {
+    name: 'billingStateNonChargedWithActiveCharge',
+    description:
+      'AppointmentBillingState=REVERSED/FREE/UNBILLED rows that still reference activeChargeTransactionId or have an unreversed SESSION_CHARGE.',
+    query: Prisma.sql`
+      SELECT bs."appointmentId"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "AppointmentBillingState" bs
+      WHERE bs."status" IN ('REVERSED', 'FREE', 'UNBILLED')
+        AND (
+          bs."activeChargeTransactionId" IS NOT NULL
+          OR EXISTS (
+            SELECT 1 FROM "Transaction" t
+            WHERE t."appointmentId" = bs."appointmentId"
+              AND t."type" = 'SESSION_CHARGE'
+              AND t."direction" = 'OUT'
+              AND t."reversesId" IS NULL
+              AND NOT EXISTS (SELECT 1 FROM "Transaction" r WHERE r."reversesId" = t."id")
+          )
+        )
+      ORDER BY bs."appointmentId" LIMIT 100`,
+  },
+  {
+    name: 'invalidSessionChargeReversals',
+    description:
+      'SESSION_CHARGE reversal/direction anomalies: orphan reversesId, duplicate reversals for the same charge, or amount/parent/appointment mismatch.',
+    query: Prisma.sql`
+      SELECT t."id"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "Transaction" t
+      LEFT JOIN "Transaction" orig ON orig."id" = t."reversesId"
+      WHERE (
+        (t."reversesId" IS NOT NULL AND (
+          orig."id" IS NULL
+          OR t."type" <> 'SESSION_CHARGE'
+          OR orig."type" <> 'SESSION_CHARGE'
+          OR t."direction" <> 'IN'
+          OR orig."direction" <> 'OUT'
+          OR orig."reversesId" IS NOT NULL
+          OR t."amount" IS DISTINCT FROM orig."amount"
+          OR t."parentId" IS DISTINCT FROM orig."parentId"
+          OR t."appointmentId" IS DISTINCT FROM orig."appointmentId"
+          OR EXISTS (
+            SELECT 1 FROM "Transaction" dup
+            WHERE dup."reversesId" = t."reversesId" AND dup."id" <> t."id"
+          )
+        ))
+        OR (t."type" = 'SESSION_CHARGE' AND t."direction" = 'IN' AND t."reversesId" IS NULL)
+        OR (t."type" = 'SESSION_CHARGE' AND t."direction" = 'OUT' AND t."reversesId" IS NOT NULL)
+      )
+      ORDER BY t."id" LIMIT 100`,
+  },
+  {
+    name: 'assignmentCompletedSessionsMismatches',
+    description:
+      'ServiceAssignment rows whose materialized completedSessions differs from canonical COMPLETED appointments count.',
+    query: Prisma.sql`
+      SELECT sa."id"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "ServiceAssignment" sa
+      LEFT JOIN (
+        SELECT a."assignmentId", COUNT(*)::int AS "completedCount"
+        FROM "Appointment" a
+        WHERE a."assignmentId" IS NOT NULL
+          AND a."status" = 'COMPLETED'
+        GROUP BY a."assignmentId"
+      ) c ON c."assignmentId" = sa."id"
+      WHERE sa."completedSessions" IS DISTINCT FROM COALESCE(c."completedCount", 0)
+      ORDER BY sa."id" LIMIT 100`,
+  },
+  {
+    name: 'cancelledAppointmentWithActiveCharge',
+    description: 'CANCELLED appointments that still have CHARGED billingState or an unreversed SESSION_CHARGE.',
+    query: Prisma.sql`
+      SELECT a."id"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "Appointment" a
+      LEFT JOIN "AppointmentBillingState" bs ON bs."appointmentId" = a."id"
+      WHERE a."status" = 'CANCELLED'
+        AND (
+          bs."status" = 'CHARGED'
+          OR EXISTS (
+            SELECT 1 FROM "Transaction" t
+            WHERE t."appointmentId" = a."id"
+              AND t."type" = 'SESSION_CHARGE'
+              AND t."direction" = 'OUT'
+              AND t."reversesId" IS NULL
+              AND NOT EXISTS (SELECT 1 FROM "Transaction" r WHERE r."reversesId" = t."id")
+          )
+        )
+      ORDER BY a."id" LIMIT 100`,
+  },
+  {
+    name: 'legacyChargeWithoutBillingState',
+    description: 'Appointments with an unreversed SESSION_CHARGE (or PRESENT/COMPLETED status) but missing AppointmentBillingState.',
+    query: Prisma.sql`
+      SELECT a."id"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "Appointment" a
+      LEFT JOIN "AppointmentBillingState" bs ON bs."appointmentId" = a."id"
+      WHERE bs."id" IS NULL
+        AND (
+          EXISTS (
+            SELECT 1 FROM "Transaction" t
+            WHERE t."appointmentId" = a."id"
+              AND t."type" = 'SESSION_CHARGE'
+              AND t."direction" = 'OUT'
+              AND t."reversesId" IS NULL
+              AND NOT EXISTS (SELECT 1 FROM "Transaction" r WHERE r."reversesId" = t."id")
+          )
+          OR a."status" = 'COMPLETED'
+          OR a."attendanceStatus" IN ('PRESENT', 'LATE')
+        )
+      ORDER BY a."id" LIMIT 100`,
+  },
+  {
+    name: 'excessPaymentRefunds',
+    description: 'Payments where cumulative REFUND OUT ledger transactions exceed Payment.amount.',
+    query: Prisma.sql`
+      SELECT p."id"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "Payment" p
+      JOIN "Transaction" t
+        ON t."type" = 'REFUND'
+       AND t."direction" = 'OUT'
+       AND (
+         t."paymentId" = p."id"
+         OR t."description" LIKE ('Refund for payment ' || p."id"::text || '%')
+       )
+      GROUP BY p."id", p."amount"
+      HAVING COALESCE(SUM(t."amount"::bigint), 0::bigint) > p."amount"::bigint
+      ORDER BY p."id" LIMIT 100`,
+  },
+  {
+    name: 'orphanOrInvalidRefundRows',
+    description: 'REFUND ledger rows with wrong direction or pointing to a missing/mismatched Payment.',
+    query: Prisma.sql`
+      SELECT t."id"::text AS identifier, COUNT(*) OVER()::int AS total
+      FROM "Transaction" t
+      LEFT JOIN "Payment" p ON p."id" = t."paymentId"
+      WHERE t."type" = 'REFUND'
+        AND (
+          t."direction" <> 'OUT'
+          OR (
+            t."paymentId" IS NOT NULL
+            AND (p."id" IS NULL OR t."parentId" IS DISTINCT FROM p."parentId")
+          )
+        )
+      ORDER BY t."id" LIMIT 100`,
+  },
 ];
 
 export interface WalletReconciliationAuditReport {
@@ -333,7 +530,7 @@ async function main(): Promise<void> {
         SELECT ('progress:' || "id"::text) AS identifier FROM "ProgressEntry" WHERE "createdAt" > NOW()
       ) issue
       ORDER BY issue.identifier LIMIT 100`;
-    const effectiveChecks = checks.map((check) => {
+    const effectiveChecks = DATA_INTEGRITY_CHECKS.map((check) => {
       if (check.name === 'futureClinicalRecords' && (!hasAssessedAt || !hasOccurredAt)) {
         return { ...check, query: legacyFutureClinicalQuery };
       }
