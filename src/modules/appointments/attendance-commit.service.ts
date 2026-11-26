@@ -153,7 +153,16 @@ export class AttendanceCommitService {
                   activeChargeTransactionId: true,
                   chargedAmount: true,
                   activeChargeTransaction: {
-                    select: { id: true, amount: true },
+                    select: {
+                      id: true,
+                      amount: true,
+                      appointmentId: true,
+                      parentId: true,
+                      type: true,
+                      direction: true,
+                      reversesId: true,
+                      reversedBy: { select: { id: true }, take: 1 },
+                    },
                   },
                 },
               },
@@ -223,6 +232,12 @@ export class AttendanceCommitService {
             message: "Xizmat narxi snapshot'i topilmadi",
           });
         }
+        if (unitPrice < 0) {
+          throw new ConflictException({
+            code: DomainErrorCode.CONFLICT,
+            message: "Xizmat narxi snapshot'i manfiy bo'lishi mumkin emas",
+          });
+        }
 
         const prevOutcome = this.normalizeOutcome(
           appointment.attendanceStatus ?? appointment.attendance?.status ?? null,
@@ -260,25 +275,6 @@ export class AttendanceCommitService {
             nextOutcome === 'PRESENT' ? AppointmentStatus.COMPLETED : AppointmentStatus.NO_SHOW;
         } else if (nextOutcome === 'PRESENT') {
           // UNMARKED -> PRESENT or ABSENT -> PRESENT
-          if (prevOutcome === null) {
-            const legacyUnreversedCharge = await tx.transaction.findFirst({
-              where: {
-                appointmentId: appointment.id,
-                type: TransactionType.SESSION_CHARGE,
-                direction: TransactionDirection.OUT,
-                reversesId: null,
-                reversedBy: { none: {} },
-              },
-              select: { id: true },
-            });
-            if (legacyUnreversedCharge) {
-              throw new ConflictException({
-                code: DomainErrorCode.LEGACY_CHARGE_EXISTS,
-                message:
-                  "Ushbu qabul uchun avvalgi yopilmagan to'lov yechimi (legacy charge) mavjud; ikki marta yechim oldini olindi",
-              });
-            }
-          }
           if (prevOutcome === 'ABSENT') {
             const activeReplacements = await tx.appointment.count({
               where: {
@@ -293,6 +289,9 @@ export class AttendanceCommitService {
               });
             }
           }
+
+          // FIN-001: check active/legacy unreversed charges on BOTH UNMARKED->PRESENT and ABSENT->PRESENT
+          await this.assertNoActiveBillingBeforeCharge(tx, appointment);
 
           if (assignment.completedSessions + 1 > assignment.totalSessions) {
             throw new ConflictException({
@@ -346,18 +345,16 @@ export class AttendanceCommitService {
                 message: 'Bajarilgan seanslar hisoblagichi manfiy bo‘lishi mumkin emas',
               });
             }
-            completedDelta = -1;
 
-            if (
-              appointment.billingState?.status === AppointmentBillingStatus.CHARGED &&
-              appointment.billingState.activeChargeTransaction
-            ) {
-              billingAction = 'REVERSE';
-              activeChargeAmount = appointment.billingState.activeChargeTransaction.amount;
-              walletDelta = BigInt(activeChargeAmount);
-            } else if (appointment.billingState?.status === AppointmentBillingStatus.FREE) {
-              billingAction = 'UNBILLED';
-            }
+            // FIN-003: require intact billingState (fail-closed if null or inconsistent) before decrementing counter
+            const reversalPlan = await this.resolveReversalBillingPlan(tx, appointment);
+            completedDelta = -1;
+            billingAction = reversalPlan.billingAction;
+            activeChargeAmount = reversalPlan.activeChargeAmount;
+            walletDelta = reversalPlan.walletDelta;
+          } else {
+            // UNMARKED -> ABSENT must not mask an unexpected active/legacy charge
+            await this.assertNoActiveBillingBeforeCharge(tx, appointment);
           }
         }
 
@@ -658,6 +655,168 @@ export class AttendanceCommitService {
     if (status === AttendanceStatus.PRESENT || status === AttendanceStatus.LATE) return 'PRESENT';
     if (status === AttendanceStatus.ABSENT || status === AttendanceStatus.NO_SHOW) return 'ABSENT';
     return null;
+  }
+
+  private async findUnreversedSessionCharge(
+    tx: Prisma.TransactionClient,
+    appointmentId: string,
+    excludeTransactionId?: string,
+  ): Promise<{ id: string } | null> {
+    return tx.transaction.findFirst({
+      where: {
+        appointmentId,
+        ...(excludeTransactionId ? { id: { not: excludeTransactionId } } : {}),
+        type: TransactionType.SESSION_CHARGE,
+        direction: TransactionDirection.OUT,
+        reversesId: null,
+        reversedBy: { none: {} },
+      },
+      select: { id: true },
+    });
+  }
+
+  private async assertNoActiveBillingBeforeCharge(
+    tx: Prisma.TransactionClient,
+    appointment: {
+      id: string;
+      billingState: {
+        status: AppointmentBillingStatus;
+        activeChargeTransactionId: string | null;
+      } | null;
+    },
+  ): Promise<void> {
+    if (
+      appointment.billingState &&
+      (appointment.billingState.status === AppointmentBillingStatus.CHARGED ||
+        appointment.billingState.activeChargeTransactionId !== null)
+    ) {
+      throw new ConflictException({
+        code: DomainErrorCode.BILLING_STATE_INCONSISTENT,
+        message:
+          "Qabul hisob holati (billingState) noto'g'ri holatda faol yechimga ega; ikki marta yechim oldini olindi",
+      });
+    }
+
+    const activeCharge = await this.findUnreversedSessionCharge(tx, appointment.id);
+    if (activeCharge) {
+      throw new ConflictException({
+        code: appointment.billingState
+          ? DomainErrorCode.BILLING_STATE_INCONSISTENT
+          : DomainErrorCode.LEGACY_CHARGE_EXISTS,
+        message: appointment.billingState
+          ? "Qabul hisob holati bilan mos kelmaydigan yopilmagan to'lov yechimi mavjud; ikki marta yechim oldini olindi"
+          : "Ushbu qabul uchun avvalgi yopilmagan to'lov yechimi (legacy charge) mavjud; ikki marta yechim oldini olindi",
+      });
+    }
+  }
+
+  private async resolveReversalBillingPlan(
+    tx: Prisma.TransactionClient,
+    appointment: {
+      id: string;
+      parentId: string;
+      billingState: {
+        id: string;
+        status: AppointmentBillingStatus;
+        activeChargeTransactionId: string | null;
+        chargedAmount: number | null;
+        activeChargeTransaction: {
+          id: string;
+          amount: number;
+          appointmentId: string | null;
+          parentId: string | null;
+          type: TransactionType;
+          direction: TransactionDirection;
+          reversesId: string | null;
+          reversedBy: Array<{ id: string }>;
+        } | null;
+      } | null;
+    },
+  ): Promise<{
+    billingAction: 'REVERSE' | 'UNBILLED';
+    activeChargeAmount: number;
+    walletDelta: bigint;
+  }> {
+    const billingState = appointment.billingState;
+    if (!billingState) {
+      throw new ConflictException({
+        code: DomainErrorCode.BILLING_STATE_MISSING,
+        message:
+          "Ushbu qabul uchun hisob holati (billingState) topilmadi; bekor qilishdan oldin hisob holati tiklanishi shart",
+      });
+    }
+
+    if (billingState.status === AppointmentBillingStatus.CHARGED) {
+      const activeTx = billingState.activeChargeTransaction;
+      const pointerValid =
+        billingState.activeChargeTransactionId !== null &&
+        activeTx !== null &&
+        activeTx.id === billingState.activeChargeTransactionId &&
+        activeTx.appointmentId === appointment.id &&
+        activeTx.parentId === appointment.parentId &&
+        activeTx.type === TransactionType.SESSION_CHARGE &&
+        activeTx.direction === TransactionDirection.OUT &&
+        activeTx.reversesId === null &&
+        activeTx.reversedBy.length === 0 &&
+        activeTx.amount > 0 &&
+        (billingState.chargedAmount === null || billingState.chargedAmount === activeTx.amount);
+
+      if (!pointerValid) {
+        throw new ConflictException({
+          code: DomainErrorCode.BILLING_STATE_INCONSISTENT,
+          message:
+            "Qabul hisob holatidagi faol to'lov ko'rsatkichi (activeChargeTransaction) buzilgan; qaytarish rad etildi",
+        });
+      }
+
+      const duplicateActiveCharge = await this.findUnreversedSessionCharge(
+        tx,
+        appointment.id,
+        activeTx.id,
+      );
+      if (duplicateActiveCharge) {
+        throw new ConflictException({
+          code: DomainErrorCode.BILLING_STATE_INCONSISTENT,
+          message:
+            "Ushbu qabulda bir nechta yopilmagan to'lov yechimi aniqlandi; qo'lda tekshiruv talab qilinadi",
+        });
+      }
+
+      return {
+        billingAction: 'REVERSE',
+        activeChargeAmount: activeTx.amount,
+        walletDelta: BigInt(activeTx.amount),
+      };
+    }
+
+    if (billingState.status === AppointmentBillingStatus.FREE) {
+      if (
+        billingState.activeChargeTransactionId !== null ||
+        (billingState.chargedAmount !== null && billingState.chargedAmount !== 0)
+      ) {
+        throw new ConflictException({
+          code: DomainErrorCode.BILLING_STATE_INCONSISTENT,
+          message: "Bepul qabul hisob holatida noto'g'ri to'lov ko'rsatkichi mavjud",
+        });
+      }
+      const strayCharge = await this.findUnreversedSessionCharge(tx, appointment.id);
+      if (strayCharge) {
+        throw new ConflictException({
+          code: DomainErrorCode.BILLING_STATE_INCONSISTENT,
+          message: "Bepul qabul uchun yopilmagan to'lov yechimi aniqlandi",
+        });
+      }
+      return {
+        billingAction: 'UNBILLED',
+        activeChargeAmount: 0,
+        walletDelta: 0n,
+      };
+    }
+
+    throw new ConflictException({
+      code: DomainErrorCode.BILLING_STATE_INCONSISTENT,
+      message: `PRESENT qabul uchun kutilmagan hisob holati (${billingState.status}); bekor qilish rad etildi`,
+    });
   }
 
   private async ensureOrReadWalletTx(
