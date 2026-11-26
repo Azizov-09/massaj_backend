@@ -318,3 +318,30 @@ export class AttendanceListQueryDto extends ClinicalListQueryDto {
   @IsEnum(AttendanceStatus)
   status?: AttendanceStatus;
 }
+
+export class ChildClinicalHistoryQueryDto {
+  @ApiPropertyOptional({ description: 'Start of clinical date range (ISO 8601)' })
+  @IsOptional()
+  @IsDateString()
+  from?: string;
+
+  @ApiPropertyOptional({ description: 'End of clinical date range (ISO 8601)' })
+  @IsOptional()
+  @IsDateString()
+  to?: string;
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page = 1;
+
+  @ApiPropertyOptional({ default: 50, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit = 50;
+}

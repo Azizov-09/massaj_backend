@@ -7,6 +7,7 @@ import { DomainErrorCode } from '../../common/errors/domain-codes';
 import { RequestUser } from '../../common/types/request-user.type';
 import {
   AttendanceListQueryDto,
+  ChildClinicalHistoryQueryDto,
   ClinicalListQueryDto,
   CreateAssessmentDto,
   CreateProgressDto,
@@ -50,19 +51,27 @@ export class ClinicalController {
   }
 
   @Get('children/:childId/attendance')
-  @ApiOperation({ summary: 'List Attendance records for a Child' })
+  @ApiOperation({ summary: 'List Attendance records for a Child (paginated)' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
-  @ApiResponse({ status: 200, description: 'List of attendance records.' })
-  attendances(@Param('childId', ParseUUIDPipe) childId: string, @CurrentUser() user: RequestUser) {
-    return this.clinical.attendances(childId, user);
+  @ApiResponse({ status: 200, description: 'Paginated attendance records for child.' })
+  attendances(
+    @Param('childId', ParseUUIDPipe) childId: string,
+    @Query() query: ChildClinicalHistoryQueryDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.clinical.attendances(childId, user, query);
   }
 
   @Get('children/:childId/assessments')
-  @ApiOperation({ summary: 'List Clinical Assessments for a Child' })
+  @ApiOperation({ summary: 'List Clinical Assessments for a Child (paginated)' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
-  @ApiResponse({ status: 200, description: 'List of assessments.' })
-  assessments(@Param('childId', ParseUUIDPipe) childId: string, @CurrentUser() user: RequestUser) {
-    return this.clinical.assessments(childId, user);
+  @ApiResponse({ status: 200, description: 'Paginated assessments for child.' })
+  assessments(
+    @Param('childId', ParseUUIDPipe) childId: string,
+    @Query() query: ChildClinicalHistoryQueryDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.clinical.assessments(childId, user, query);
   }
 
   @Get('assessments')
@@ -95,11 +104,15 @@ export class ClinicalController {
   }
 
   @Get('children/:childId/progress')
-  @ApiOperation({ summary: 'Get Child Developmental Progress Milestones' })
+  @ApiOperation({ summary: 'Get Child Developmental Progress Milestones (paginated)' })
   @ApiParam({ name: 'childId', description: 'Child UUID' })
-  @ApiResponse({ status: 200, description: 'List of progress milestones.' })
-  progress(@Param('childId', ParseUUIDPipe) childId: string, @CurrentUser() user: RequestUser) {
-    return this.clinical.progress(childId, user);
+  @ApiResponse({ status: 200, description: 'Paginated progress milestones for child.' })
+  progress(
+    @Param('childId', ParseUUIDPipe) childId: string,
+    @Query() query: ChildClinicalHistoryQueryDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.clinical.progress(childId, user, query);
   }
 
   @Get('progress')

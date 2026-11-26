@@ -774,4 +774,44 @@ describe('P6 Read API, Reporting, Portals & AUD-16..20 Integration Suite (Postgr
       expect(new Set(combinedKeys).size).toBe(combinedKeys.length);
     }
   });
+
+  it('P7-A.1 paginates /children/:childId/attendance|assessments|progress ({ items, meta }, limit<=100) and blocks IDOR', async () => {
+    const baseTime = Date.now() - 10_000;
+    await prisma.attendance.createMany({
+      data: [
+        { childId: ids.childShared, specialistId: ids.specialist, date: new Date(baseTime - 1000), status: 'PRESENT' },
+        { childId: ids.childShared, specialistId: ids.specialist, date: new Date(baseTime), status: 'ABSENT' },
+      ],
+    });
+    await prisma.assessment.createMany({
+      data: [
+        { childId: ids.childShared, specialistId: ids.specialist, professionalObservation: 'Obs 1', assessedAt: new Date(baseTime - 1000) },
+        { childId: ids.childShared, specialistId: ids.specialist, professionalObservation: 'Obs 2', assessedAt: new Date(baseTime) },
+      ],
+    });
+    await prisma.progressEntry.createMany({
+      data: [
+        { childId: ids.childShared, specialistId: ids.specialist, title: 'Step 1', description: 'D1', occurredAt: new Date(baseTime - 1000) },
+        { childId: ids.childShared, specialistId: ids.specialist, title: 'Step 2', description: 'D2', occurredAt: new Date(baseTime) },
+      ],
+    });
+
+    for (const sub of ['attendance', 'assessments', 'progress']) {
+      const path = `/api/v1/children/${ids.childShared}/${sub}`;
+      await request(app.getHttpServer()).get(path).query({ page: 1, limit: 101 }).set(auth(ownerToken)).expect(400);
+      await request(app.getHttpServer()).get(path).set(auth(parentCToken)).expect(403);
+
+      const [page1, page2] = await Promise.all([
+        request(app.getHttpServer()).get(path).query({ page: 1, limit: 1 }).set(auth(parentAToken)).expect(200),
+        request(app.getHttpServer()).get(path).query({ page: 2, limit: 1 }).set(auth(parentBToken)).expect(200),
+      ]);
+      expect(Array.isArray(page1.body.items)).toBe(true);
+      expect(page1.body.items).toHaveLength(1);
+      expect(page2.body.items).toHaveLength(1);
+      expect(page1.body.items[0].id).not.toBe(page2.body.items[0].id);
+      expect(page1.body.meta).toEqual(
+        expect.objectContaining({ page: 1, limit: 1, total: expect.any(Number), totalPages: expect.any(Number) }),
+      );
+    }
+  });
 });

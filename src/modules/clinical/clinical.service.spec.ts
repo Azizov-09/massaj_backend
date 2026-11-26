@@ -34,7 +34,7 @@ describe('ClinicalService', () => {
       specialist: { findUnique: jest.fn() },
       child: { findUnique: jest.fn() },
       childParent: { findMany: jest.fn().mockResolvedValue([]) },
-      attendance: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), findMany: jest.fn() },
+      attendance: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), findMany: jest.fn(), count: jest.fn() },
       assessment: {
         findUnique: jest.fn(),
         create: jest.fn(),
@@ -103,10 +103,43 @@ describe('ClinicalService', () => {
     expect(prisma.progressEntry.create).not.toHaveBeenCalled();
   });
 
-  it('rejects cross-child clinical access', async () => {
+  it('rejects cross-child clinical access on attendances, assessments, and progress', async () => {
     access.assertChildAccess.mockRejectedValue(new ForbiddenException('Access denied'));
+    await expect(service.attendances('victim-child', specialist)).rejects.toThrow(ForbiddenException);
+    await expect(service.assessments('victim-child', specialist)).rejects.toThrow(ForbiddenException);
     await expect(service.progress('victim-child', specialist)).rejects.toThrow(ForbiddenException);
+    expect(prisma.attendance.findMany).not.toHaveBeenCalled();
+    expect(prisma.assessment.findMany).not.toHaveBeenCalled();
     expect(prisma.progressEntry.findMany).not.toHaveBeenCalled();
+  });
+
+  it('paginates child-scoped attendance, assessment, and progress history with limit <= 100 and id tie-breaker', async () => {
+    prisma.attendance.findMany.mockResolvedValue([
+      { id: 'att-1', childId: 'child-1', specialistId: 'specialist-1', appointmentId: null, date: new Date(), status: 'PRESENT', note: null, createdAt: new Date(), updatedAt: new Date(), ...relations },
+    ]);
+    prisma.attendance.count.mockResolvedValue(1);
+    const attRes = await service.attendances('child-1', admin, { page: 1, limit: 250 });
+    expect(attRes.meta).toEqual({ page: 1, limit: 100, total: 1, totalPages: 1 });
+    expect(prisma.attendance.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        take: 100,
+      }),
+    );
+
+    prisma.assessment.findMany.mockResolvedValue([
+      { id: 'ass-1', childId: 'child-1', specialistId: 'specialist-1', assessedAt: new Date(), createdAt: new Date(), updatedAt: new Date(), ...relations },
+    ]);
+    prisma.assessment.count.mockResolvedValue(1);
+    const assRes = await service.assessments('child-1', admin, { page: 2, limit: 10 });
+    expect(assRes.meta).toEqual({ page: 2, limit: 10, total: 1, totalPages: 1 });
+    expect(prisma.assessment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ assessedAt: 'desc' }, { id: 'desc' }],
+        skip: 10,
+        take: 10,
+      }),
+    );
   });
 
   it('rejects an inactive specialist before creating an assessment', async () => {

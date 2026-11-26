@@ -348,7 +348,7 @@ Use `GET /attendance` for the global Attendance screen. Supported query fields a
 }
 ```
 
-`GET /children/:childId/attendance` remains available for one child's unpaginated profile history. `PRESENT` and `LATE` attendance set the linked appointment to `COMPLETED`; `ABSENT` and `NO_SHOW` set it to `NO_SHOW`.
+`GET /children/:childId/attendance`, `GET /children/:childId/assessments`, and `GET /children/:childId/progress` all enforce `AccessService.assertChildAccess`, accept `{ from?, to?, page=1, limit=50..100 }`, return `{ items, meta: { page, limit, total, totalPages } }` in stable descending order with `id` tie-breakers. `PRESENT` and `LATE` attendance set the linked appointment to `COMPLETED`; `ABSENT` and `NO_SHOW` set it to `NO_SHOW`.
 
 ## 19. Service management contract
 
@@ -502,4 +502,29 @@ All account status/archive transitions are server-authorized and audited. Securi
 - **`PATCH /notifications/:id/unread`**: owner-checked toggle resetting `readAt = null` (`isRead: false`).
 - **Notification DTO**: `type` is normalized to lowercase (`'appointment' | 'payment' | 'debt' | 'session' | 'assessment' | 'progress' | 'system' | 'security'`, mapping legacy `ANNOUNCEMENT` to `'system'`), `isRead: readAt !== null`, `relatedEntity: { type, id } | null` (plus `relatedEntityId` / `relatedEntityType`), `userId`, `recipientUserId`, `createdAt` (ISO). Planned appointments never emit `"bajarilgan"`/`"completed"` labels.
 - **`GET /activity-logs?page=1&limit=20&entity?&action?`**: returns `{ items, meta }` with real `actorId`, `actorName`, `actorRole`, `action`, `entity`, `entityId`, `description`, `timestamp` (`null` on system logs when `userId IS NULL`; never `'Sistema'` or `'ADMIN'` fallback).
+- **`GET /children/:childId/attendance`, `GET /children/:childId/assessments`, `GET /children/:childId/progress`**: now accept `{ from?, to?, page=1, limit=50..100 }` and return `{ items, meta }` with stable ordering (`date/assessedAt/occurredAt DESC, id DESC`).
+
+---
+
+## 23. BREAKING o'zgarishlar ro'yxati (eski -> yangi shakl) & Coordinated Release qaydi
+
+> **Coordinated Release Note (Backend + Frontend bitta release)**: Ushbu bo'limdagi response shakli va endpoint o'zgarishlari tufayli backend va frontend **bitta sinxron relizda** chiqarilishi shart. Eski frontend adapterlari (`Array.isArray(res)` yoki eski KPI/clinical/notification kalitlariga tayanadigan joylar) yangilanmasdan P6/P7 backendga ulansa UI ma'lumotlari buziladi.
+
+| Endpoint / Obyekt | Eski shakl (Legacy) | Yangi shakl (P4–P7 Canonical) |
+|---|---|---|
+| `GET /debtors` | `Debtor[]` (cheklanmagan massiv) | `{ items: Debtor[], meta: { page, limit, total, totalPages } }` (`limit <= 100`) |
+| `GET /parent/my-children`, `my-attendances`, `my-assessments`, `my-progress`, `my-payments` | `Item[]` (cheklanmagan massiv) | `{ items, meta: { page, limit, total, totalPages } }` (`limit <= 100`) |
+| `GET /children/:childId/attendance`, `assessments`, `progress` | `Item[]` (cheklanmagan massiv) | `{ items, meta: { page, limit, total, totalPages } }` (`limit <= 100`) |
+| `GET /parent/my-balance`, `my-debt` | `{ balance }` / `{ debt }` | `{ parentId, balance, debt, net }` |
+| `GET /analytics/dashboard` | `totalRevenue`, `todayRevenue`, `monthlyRevenue`, `totalDebt`, `monthlyDebt` | `todayReceipts`, `monthlyReceipts`, `totalReceipts`, `todayPerformedServiceFees`, `netPerformedServiceFees`, `familyDebt`, `debtorCount`, `todayAppointments`, `todayPresent`, `todayAbsent`, `todayPending` |
+| `GET /analytics/debt` | `newDebtInPeriod`, `totalDebt`, `totalDebtors` | `familyDebt`, `debtorCount`, `familyDepositCredit`, `performedServiceFeesInPeriod`, `grossSessionChargesInPeriod`, `chargeReversalsInPeriod`, `refundsInPeriod` |
+| `POST /payments/top-up` | `childId` ba'zan yuborilardi | `childId` qat'iy rad etiladi (`400`), hamyon faqat `parentId` bo'yicha |
+| `Assessment` read DTO | Faqat matn / frontendda `3` default | `movementScore..sessionResponseScore` (`number \| null`, bo'sh bo'lsa `null`), `scores`, `legacyText` |
+| `ProgressEntry` read DTO | `recordedBy: { id, fullName, role } \| null` | `recordedBy: string \| null`, `authorUserId: string \| null`, `author: { id, fullName, role } \| null` |
+| `Notification` DTO & `GET /notifications` | `type: UPPERCASE`, `{ items, meta }` | `type: lowercase` (`'system'` legacy `ANNOUNCEMENT` uchun), `isRead: boolean`, `relatedEntity: { type, id } \| null`, top-level `unreadCount` + `PATCH /notifications/:id/unread` |
+| `ActivityLog` DTO | Ba'zi fallback `'Sistema'` / `'ADMIN'` | `actorId`, `actorName`, `actorRole` (`null` tizim loglarida `userId = null` bo'lganda) |
+| `PATCH /auth/me` (P7) | Parolsiz telefon o'zgartirish | Telefon raqami o'zgarsa `currentPassword` majburiy, `tokenVersion` oshadi va boshqa sessiyalar yopiladi; faqat `fullName` uchun parol shart emas |
+| `GET /documents/:id` & `/children/:childId/documents` (P7) | Ochiq `fileKey` qaytardi | Private `fileKey` olib tashlangan (`hasFile: true`, `storageProtected: true`) |
+| Cookie-auth mutatsiyalar (`POST /auth/refresh`, `/logout`) | `Origin` tekshiriladi; ba'zi non-browser mijozlarda `Origin` bo'lmasligi mumkin | Browserda `Origin` (yoki `Referer`) `FRONTEND_URL`/`FRONTEND_ORIGINS` allowlistga mos bo'lishi shart; `no-origin` faqat non-browser API mijozlar uchun ruxsat (CORS + `HttpOnly` + `SameSite` bilan himoyalangan) |
+
 

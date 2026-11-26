@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { AppointmentStatus, AttendanceStatus, Prisma, Role, SpecialistStatus } from '@prisma/client';
 import { AccessService } from '../../common/services/access.service';
+import { assertMaxDateRangeSpan } from '../../common/time/center-time.util';
 import { RequestUser } from '../../common/types/request-user.type';
 import { PrismaService } from '../../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -19,6 +20,7 @@ import {
 } from './presenters/clinical.presenter';
 import {
   AttendanceListQueryDto,
+  ChildClinicalHistoryQueryDto,
   ClinicalListQueryDto,
   CreateAssessmentDto,
   CreateAttendanceDto,
@@ -125,14 +127,28 @@ export class ClinicalService {
     return presentAttendanceDto(result);
   }
 
-  async attendances(childId: string, user: RequestUser) {
+  async attendances(childId: string, user: RequestUser, query?: Partial<ChildClinicalHistoryQueryDto>) {
     await this.access.assertChildAccess(user, childId);
-    const rows = await this.prisma.attendance.findMany({
-      where: { childId },
-      include: ATTENDANCE_INCLUDE,
-      orderBy: [{ date: 'desc' }, { id: 'desc' }],
-    });
-    return rows.map((row) => presentAttendanceDto(row));
+    const safePage = Math.max(1, Math.trunc(query?.page ?? 1));
+    const safeLimit = Math.min(100, Math.max(1, Math.trunc(query?.limit ?? 50)));
+    const where: Prisma.AttendanceWhereInput = {
+      childId,
+      ...(query?.from || query?.to ? { date: this.dateRange(query?.from, query?.to) } : {}),
+    };
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.attendance.findMany({
+        where,
+        include: ATTENDANCE_INCLUDE,
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.attendance.count({ where }),
+    ]);
+    return {
+      items: rows.map((row) => presentAttendanceDto(row)),
+      meta: { page: safePage, limit: safeLimit, total, totalPages: Math.ceil(total / safeLimit) },
+    };
   }
 
   async listAttendance(query: AttendanceListQueryDto, user: RequestUser) {
@@ -161,12 +177,28 @@ export class ClinicalService {
     };
   }
 
-  async assessments(childId: string, user: RequestUser) {
+  async assessments(childId: string, user: RequestUser, query?: Partial<ChildClinicalHistoryQueryDto>) {
     await this.access.assertChildAccess(user, childId);
-    const rows = await this.prisma.assessment.findMany({
-      where: { childId }, include: ASSESSMENT_INCLUDE, orderBy: [{ assessedAt: 'desc' }, { id: 'desc' }],
-    });
-    return rows.map((row) => presentAssessmentDto(row));
+    const safePage = Math.max(1, Math.trunc(query?.page ?? 1));
+    const safeLimit = Math.min(100, Math.max(1, Math.trunc(query?.limit ?? 50)));
+    const where: Prisma.AssessmentWhereInput = {
+      childId,
+      ...(query?.from || query?.to ? { assessedAt: this.dateRange(query?.from, query?.to) } : {}),
+    };
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.assessment.findMany({
+        where,
+        include: ASSESSMENT_INCLUDE,
+        orderBy: [{ assessedAt: 'desc' }, { id: 'desc' }],
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.assessment.count({ where }),
+    ]);
+    return {
+      items: rows.map((row) => presentAssessmentDto(row)),
+      meta: { page: safePage, limit: safeLimit, total, totalPages: Math.ceil(total / safeLimit) },
+    };
   }
 
   async listAssessments(query: ClinicalListQueryDto, user: RequestUser) {
@@ -216,12 +248,28 @@ export class ClinicalService {
     return presentAssessmentDto(updated);
   }
 
-  async progress(childId: string, user: RequestUser) {
+  async progress(childId: string, user: RequestUser, query?: Partial<ChildClinicalHistoryQueryDto>) {
     await this.access.assertChildAccess(user, childId);
-    const rows = await this.prisma.progressEntry.findMany({
-      where: { childId }, include: PROGRESS_INCLUDE, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
-    });
-    return rows.map((row) => presentProgressDto(row));
+    const safePage = Math.max(1, Math.trunc(query?.page ?? 1));
+    const safeLimit = Math.min(100, Math.max(1, Math.trunc(query?.limit ?? 50)));
+    const where: Prisma.ProgressEntryWhereInput = {
+      childId,
+      ...(query?.from || query?.to ? { occurredAt: this.dateRange(query?.from, query?.to) } : {}),
+    };
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.progressEntry.findMany({
+        where,
+        include: PROGRESS_INCLUDE,
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.progressEntry.count({ where }),
+    ]);
+    return {
+      items: rows.map((row) => presentProgressDto(row)),
+      meta: { page: safePage, limit: safeLimit, total, totalPages: Math.ceil(total / safeLimit) },
+    };
   }
 
   async listProgress(query: ClinicalListQueryDto, user: RequestUser) {
@@ -334,13 +382,19 @@ export class ClinicalService {
   private dateRange(from?: string, to?: string): { gte?: Date; lte?: Date } | undefined {
     if (!from && !to) return undefined;
     const range: { gte?: Date; lte?: Date } = {};
-    if (from) range.gte = new Date(from);
+    if (from) {
+      const start = new Date(from);
+      if (Number.isNaN(start.getTime())) throw new BadRequestException('from date is invalid');
+      range.gte = start;
+    }
     if (to) {
       const end = new Date(to);
+      if (Number.isNaN(end.getTime())) throw new BadRequestException('to date is invalid');
       if (!to.includes('T')) end.setUTCHours(23, 59, 59, 999);
       range.lte = end;
     }
     if (range.gte && range.lte && range.gte > range.lte) throw new BadRequestException('from must be before or equal to to');
+    assertMaxDateRangeSpan(range.gte, range.lte);
     return range;
   }
 

@@ -10,6 +10,7 @@ import {
 import { DomainErrorCode } from '../../common/errors/domain-codes';
 import {
   addCalendarDays,
+  assertMaxDateRangeSpan,
   assertValidTimeZone,
   DEFAULT_CENTER_TIMEZONE,
   localDateAndTimeToUtc,
@@ -189,6 +190,7 @@ export class ReportingQueryService {
         message: "Boshlanish sanasi tugash sanasidan katta bo'lmasligi kerak",
       });
     }
+    assertMaxDateRangeSpan(fromInstant, toExclusiveInstant);
     return { from: fromInstant, toExclusive: toExclusiveInstant, timeZone };
   }
 
@@ -206,6 +208,7 @@ export class ReportingQueryService {
         message: "Boshlanish sanasi tugash sanasidan katta bo'lmasligi kerak",
       });
     }
+    assertMaxDateRangeSpan(fromBound?.utcInstant, toBound?.utcInstant);
     return {
       ...(fromBound ? { gte: fromBound.utcInstant } : {}),
       ...(toBound ? { lte: toBound.utcInstant } : {}),
@@ -259,6 +262,10 @@ export class ReportingQueryService {
     };
   }
 
+  private pgUtcTimestamp(date: Date): Prisma.Sql {
+    return Prisma.sql`(${date}::timestamptz AT TIME ZONE 'UTC')`;
+  }
+
   private async getCashAndServiceFeeMetrics(
     fromUtc: Date | null,
     toUtcExclusive: Date | null,
@@ -271,13 +278,15 @@ export class ReportingQueryService {
     netPerformedServiceFees: number;
     expensesTotal: number;
   }> {
+    const fromPg = fromUtc ? this.pgUtcTimestamp(fromUtc) : null;
+    const toPg = toUtcExclusive ? this.pgUtcTimestamp(toUtcExclusive) : null;
     const paymentWhere =
-      fromUtc && toUtcExclusive
-        ? Prisma.sql`WHERE p."paidAt" >= ${fromUtc} AND p."paidAt" < ${toUtcExclusive}`
+      fromPg && toPg
+        ? Prisma.sql`WHERE p."paidAt" >= ${fromPg} AND p."paidAt" < ${toPg}`
         : Prisma.empty;
     const ledgerWhere =
-      fromUtc && toUtcExclusive
-        ? Prisma.sql`WHERE ((t."occurredAt" >= ${fromUtc} AND t."occurredAt" < ${toUtcExclusive}) OR (t."occurredAt" IS NULL AND t."createdAt" >= ${fromUtc} AND t."createdAt" < ${toUtcExclusive}))`
+      fromPg && toPg
+        ? Prisma.sql`WHERE ((t."occurredAt" >= ${fromPg} AND t."occurredAt" < ${toPg}) OR (t."occurredAt" IS NULL AND t."createdAt" >= ${fromPg} AND t."createdAt" < ${toPg}))`
         : Prisma.empty;
 
     const [paymentRows, ledgerRows] = await Promise.all([
@@ -334,7 +343,9 @@ export class ReportingQueryService {
     const timeZone = await this.resolveCenterTimeZone();
     const todayBounds = this.computePeriodBounds('today', timeZone);
     const monthBounds = this.computePeriodBounds('thisMonth', timeZone);
-    const localTodayUtc = new Date(`${todayBounds.localToday}T00:00:00.000Z`);
+
+    const todayStartPg = this.pgUtcTimestamp(todayBounds.from);
+    const todayEndPg = this.pgUtcTimestamp(todayBounds.toExclusive);
 
     const [
       activeChildren,
@@ -371,8 +382,8 @@ export class ReportingQueryService {
               AND a."attendanceStatus" IS NULL
           )::int AS pending
         FROM "Appointment" a
-        WHERE a."scheduledDate" = ${localTodayUtc}::date
-           OR (a."scheduledDate" IS NULL AND a."startAt" >= ${todayBounds.from} AND a."startAt" < ${todayBounds.toExclusive})
+        WHERE a."scheduledDate" = ${todayBounds.localToday}::date
+           OR (a."scheduledDate" IS NULL AND a."startAt" >= ${todayStartPg} AND a."startAt" < ${todayEndPg})
       `),
       this.prisma.attendance.groupBy({
         by: ['status'],
@@ -739,16 +750,20 @@ export class ReportingQueryService {
       conditions.push(Prisma.sql`t."type" = ${resolvedType}::"TransactionType"`);
     }
     if (range?.gte && range?.lte) {
+      const gtePg = this.pgUtcTimestamp(range.gte);
+      const ltePg = this.pgUtcTimestamp(range.lte);
       conditions.push(
-        Prisma.sql`((t."occurredAt" >= ${range.gte} AND t."occurredAt" <= ${range.lte}) OR (t."occurredAt" IS NULL AND t."createdAt" >= ${range.gte} AND t."createdAt" <= ${range.lte}))`,
+        Prisma.sql`((t."occurredAt" >= ${gtePg} AND t."occurredAt" <= ${ltePg}) OR (t."occurredAt" IS NULL AND t."createdAt" >= ${gtePg} AND t."createdAt" <= ${ltePg}))`,
       );
     } else if (range?.gte) {
+      const gtePg = this.pgUtcTimestamp(range.gte);
       conditions.push(
-        Prisma.sql`(t."occurredAt" >= ${range.gte} OR (t."occurredAt" IS NULL AND t."createdAt" >= ${range.gte}))`,
+        Prisma.sql`(t."occurredAt" >= ${gtePg} OR (t."occurredAt" IS NULL AND t."createdAt" >= ${gtePg}))`,
       );
     } else if (range?.lte) {
+      const ltePg = this.pgUtcTimestamp(range.lte);
       conditions.push(
-        Prisma.sql`(t."occurredAt" <= ${range.lte} OR (t."occurredAt" IS NULL AND t."createdAt" <= ${range.lte}))`,
+        Prisma.sql`(t."occurredAt" <= ${ltePg} OR (t."occurredAt" IS NULL AND t."createdAt" <= ${ltePg}))`,
       );
     }
 
