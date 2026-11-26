@@ -64,4 +64,13 @@ export class UpdateSelfProfileDto {
   @IsString()
   @Length(7, 32)
   phone?: string;
+
+  @ApiPropertyOptional({
+    description: 'Current password; required when changing phone number',
+    format: 'password',
+  })
+  @IsOptional()
+  @IsString()
+  @Length(1, 128)
+  currentPassword?: string;
 }

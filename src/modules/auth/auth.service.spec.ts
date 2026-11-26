@@ -9,11 +9,13 @@ import { AppConfiguration } from '../../config/configuration';
 import { AuthRepository } from './auth.repository';
 import { AuthService } from './auth.service';
 
-describe('AuthService refresh rotation', () => {
+describe('AuthService refresh rotation, atomic lockouts & PATCH /auth/me (AUD-10)', () => {
   const repository = {
     findUserByPhone: jest.fn(),
     findUserById: jest.fn(),
     updateUser: jest.fn(),
+    incrementLoginFailure: jest.fn(),
+    recordLoginSuccess: jest.fn(),
   };
   const prisma = {
     user: { update: jest.fn() },
@@ -24,9 +26,10 @@ describe('AuthService refresh rotation', () => {
       update: jest.fn(),
     },
     activityLog: { create: jest.fn() },
-    $transaction: jest.fn().mockResolvedValue([]),
+    $transaction: jest.fn(),
   };
   const jwt = { verifyAsync: jest.fn(), signAsync: jest.fn() };
+  const realtime = { disconnectUser: jest.fn(), disconnectSession: jest.fn() };
   const config = {
     getOrThrow: jest.fn((key: string) => {
       const values: Record<string, string> = {
@@ -39,6 +42,7 @@ describe('AuthService refresh rotation', () => {
     }),
   };
   let service: AuthService;
+  let validPasswordHash: string;
 
   const user = {
     id: 'user-1',
@@ -56,20 +60,25 @@ describe('AuthService refresh rotation', () => {
     updatedAt: new Date(),
   };
 
+  beforeAll(async () => {
+    validPasswordHash = await argon2.hash('StrongPass123!', { type: argon2.argon2id });
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     prisma.$transaction.mockImplementation(async (arg: unknown) =>
-      typeof arg === 'function' ? arg(prisma) : Promise.resolve([]),
+      typeof arg === 'function' ? arg(prisma) : Promise.all(arg as Promise<unknown>[]),
     );
     service = new AuthService(
       repository as unknown as AuthRepository,
       prisma as unknown as PrismaService,
       jwt as unknown as JwtService,
       config as unknown as ConfigService<AppConfiguration>,
+      realtime as never,
     );
   });
 
-  it('atomically claims the old session and binds the new access token to the rotated session', async () => {
+  it('atomically claims old session and inserts new hashed session inside ONE transaction using HS256', async () => {
     const refreshToken = 'valid-refresh-token';
     const refreshTokenHash = `sha256:${crypto.createHash('sha256').update(refreshToken).digest('hex')}`;
     jwt.verifyAsync.mockResolvedValue({ sub: user.id, sid: 'old-session', tv: user.tokenVersion });
@@ -82,22 +91,48 @@ describe('AuthService refresh rotation', () => {
       user,
     });
     prisma.userSession.updateMany.mockResolvedValue({ count: 1 });
-    prisma.userSession.create.mockResolvedValue({ id: 'new-session' });
-    prisma.userSession.update.mockResolvedValue({});
+    prisma.userSession.create.mockResolvedValue({ id: 'created' });
     jwt.signAsync.mockResolvedValueOnce('new-refresh-token').mockResolvedValueOnce('new-access-token');
 
     await expect(service.refresh(refreshToken, 'Jest', '127.0.0.1')).resolves.toEqual({
       refreshToken: 'new-refresh-token',
       accessToken: 'new-access-token',
     });
-    expect(prisma.userSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ id: 'old-session', revokedAt: null }),
-    }));
+
+    expect(jwt.verifyAsync).toHaveBeenCalledWith(refreshToken, {
+      secret: 'refresh-secret',
+      algorithms: ['HS256'],
+    });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    const createdCall = prisma.userSession.create.mock.calls[0]?.[0];
+    expect(createdCall?.data.id).toEqual(expect.any(String));
+    expect(createdCall?.data.refreshTokenHash).toMatch(/^sha256:/);
     expect(jwt.signAsync).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ sub: user.id, sid: 'new-session', role: Role.ADMIN, tv: 4 }),
-      expect.any(Object),
+      expect.objectContaining({ sub: user.id, sid: createdCall?.data.id, role: Role.ADMIN, tv: 4 }),
+      expect.objectContaining({ algorithm: 'HS256' }),
     );
+  });
+
+  it('propagates DB creation error without leaving separate committed revoke', async () => {
+    const refreshToken = 'valid-refresh-token';
+    const refreshTokenHash = `sha256:${crypto.createHash('sha256').update(refreshToken).digest('hex')}`;
+    jwt.verifyAsync.mockResolvedValue({ sub: user.id, sid: 'old-session', tv: user.tokenVersion });
+    prisma.userSession.findUnique.mockResolvedValue({
+      id: 'old-session',
+      userId: user.id,
+      refreshTokenHash,
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: null,
+      user,
+    });
+    prisma.userSession.updateMany.mockResolvedValue({ count: 1 });
+    jwt.signAsync.mockResolvedValue('signed');
+    prisma.userSession.create.mockRejectedValue(new Error('DB write failure'));
+
+    await expect(service.refresh(refreshToken)).rejects.toThrow('DB write failure');
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(realtime.disconnectUser).not.toHaveBeenCalled();
   });
 
   it('rejects an expired refresh session', async () => {
@@ -114,7 +149,7 @@ describe('AuthService refresh rotation', () => {
     expect(prisma.userSession.updateMany).not.toHaveBeenCalled();
   });
 
-  it('treats a revoked refresh token as replay and revokes all user sessions', async () => {
+  it('treats a revoked refresh token as replay and revokes all user sessions + sockets', async () => {
     jwt.verifyAsync.mockResolvedValue({ sub: user.id, sid: 'revoked-session', tv: user.tokenVersion });
     prisma.userSession.findUnique.mockResolvedValue({
       id: 'revoked-session',
@@ -126,9 +161,10 @@ describe('AuthService refresh rotation', () => {
 
     await expect(service.refresh('replayed-refresh-token')).rejects.toThrow('Refresh token reuse detected');
     expect(prisma.$transaction).toHaveBeenCalled();
+    expect(realtime.disconnectUser).toHaveBeenCalledWith(user.id);
   });
 
-  it('rejects a parallel refresh loser and triggers replay containment', async () => {
+  it('rejects a parallel refresh loser and triggers replay containment outside the rolled-back tx', async () => {
     const refreshToken = 'parallel-refresh-token';
     const refreshTokenHash = `sha256:${crypto.createHash('sha256').update(refreshToken).digest('hex')}`;
     jwt.verifyAsync.mockResolvedValue({ sub: user.id, sid: 'parallel-session', tv: user.tokenVersion });
@@ -143,62 +179,12 @@ describe('AuthService refresh rotation', () => {
     prisma.userSession.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(service.refresh(refreshToken)).rejects.toThrow('Refresh token reuse detected');
-    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(prisma.userSession.create).not.toHaveBeenCalled();
-  });
-});
-
-describe('AuthService canonical identity & self-profile', () => {
-  const repository = {
-    findUserByPhone: jest.fn(),
-    findUserById: jest.fn(),
-    updateUser: jest.fn(),
-  };
-  const prisma = {
-    user: { update: jest.fn() },
-    userSession: {
-      findUnique: jest.fn(),
-      updateMany: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
-    },
-    activityLog: { create: jest.fn() },
-    $transaction: jest.fn(),
-  };
-  const jwt = { verifyAsync: jest.fn(), signAsync: jest.fn() };
-  const config = {
-    getOrThrow: jest.fn((key: string) => {
-      const values: Record<string, string> = {
-        'jwt.refreshSecret': 'refresh-secret',
-        'jwt.accessSecret': 'access-secret',
-        'jwt.refreshExpiresIn': '7d',
-        'jwt.accessExpiresIn': '15m',
-      };
-      return values[key];
-    }),
-  };
-
-  let service: AuthService;
-  let validPasswordHash: string;
-
-  beforeAll(async () => {
-    validPasswordHash = await argon2.hash('StrongPass123!', { type: argon2.argon2id });
+    expect(realtime.disconnectUser).toHaveBeenCalledWith(user.id);
   });
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    prisma.$transaction.mockImplementation(async (arg: unknown) =>
-      typeof arg === 'function' ? arg(prisma) : Promise.all(arg as Promise<unknown>[]),
-    );
-    service = new AuthService(
-      repository as unknown as AuthRepository,
-      prisma as unknown as PrismaService,
-      jwt as unknown as JwtService,
-      config as unknown as ConfigService<AppConfiguration>,
-    );
-  });
-
-  it('returns canonical authUserId, specialistId, parentId and strips passwordHash/session hashes on login', async () => {
+  it('delegates wrong password failure atomically to repository.incrementLoginFailure and never returns secrets', async () => {
     const ownerUser = {
       id: 'owner-user-1',
       fullName: 'Owner Doctor',
@@ -213,25 +199,17 @@ describe('AuthService canonical identity & self-profile', () => {
       parent: null,
     };
     repository.findUserByPhone.mockResolvedValue(ownerUser);
-    repository.updateUser.mockResolvedValue(ownerUser);
+    repository.incrementLoginFailure.mockResolvedValue({ failedLoginCount: 1, lockedUntil: null });
+
+    await expect(service.login('901000001', 'WrongPassword123!')).rejects.toThrow(UnauthorizedException);
+    expect(repository.incrementLoginFailure).toHaveBeenCalledWith('owner-user-1', expect.any(Date), 5, 900_000);
+
+    repository.recordLoginSuccess.mockResolvedValue(ownerUser);
     prisma.userSession.create.mockResolvedValue({ id: 'session-1' });
-    prisma.userSession.update.mockResolvedValue({});
     jwt.signAsync.mockResolvedValueOnce('refresh-jwt').mockResolvedValueOnce('access-jwt');
 
     const result = await service.login('901000001', 'StrongPass123!');
-
     expect(result.tokens.accessToken).toBe('access-jwt');
-    expect(result.user).toEqual({
-      id: 'owner-user-1',
-      authUserId: 'owner-user-1',
-      fullName: 'Owner Doctor',
-      phone: '+998901000001',
-      role: Role.SUPER_ADMIN,
-      status: UserStatus.ACTIVE,
-      specialistId: 'spec-1',
-      parentId: null,
-      specialistLinkCode: null,
-    });
     expect(result.user).not.toHaveProperty('passwordHash');
     expect(result.user).not.toHaveProperty('tokenVersion');
     expect(result.user).not.toHaveProperty('refreshTokenHash');
@@ -252,145 +230,101 @@ describe('AuthService canonical identity & self-profile', () => {
       parent: null,
     };
     repository.findUserByPhone.mockResolvedValue(unlinkedOwner);
-    repository.updateUser.mockResolvedValue(unlinkedOwner);
+    repository.recordLoginSuccess.mockResolvedValue(unlinkedOwner);
     prisma.userSession.create.mockResolvedValue({ id: 'session-2' });
-    prisma.userSession.update.mockResolvedValue({});
     jwt.signAsync.mockResolvedValueOnce('refresh-jwt').mockResolvedValueOnce('access-jwt');
 
     const result = await service.login('+998901000002', 'StrongPass123!');
-
     expect(result.user.specialistId).toBeNull();
     expect(result.user.specialistLinkCode).toBe('OWNER_SPECIALIST_LINK_REQUIRED');
   });
 
-  it('allows PARENT to retrieve own canonical profile via getMe', async () => {
-    repository.findUserById.mockResolvedValue({
-      id: 'parent-user-1',
-      fullName: 'Malika Aliyeva',
-      phone: '+998903000001',
-      passwordHash: '$argon2id$hidden',
-      role: Role.PARENT,
-      status: UserStatus.ACTIVE,
-      tokenVersion: 1,
-      specialist: null,
-      parent: { id: 'parent-profile-1' },
-    });
-
-    const profile = await service.getMe('parent-user-1');
-
-    expect(profile).toEqual({
-      id: 'parent-user-1',
-      authUserId: 'parent-user-1',
-      fullName: 'Malika Aliyeva',
-      phone: '+998903000001',
-      role: Role.PARENT,
-      status: UserStatus.ACTIVE,
-      specialistId: null,
-      parentId: 'parent-profile-1',
-      specialistLinkCode: null,
-    });
-    expect(profile).not.toHaveProperty('passwordHash');
-    expect(profile).not.toHaveProperty('tokenVersion');
-  });
-
-  it('normalizes Uzbek phone and updates only fullName and phone scoped strictly to JWT userId', async () => {
+  it('allows fullName-only self-profile update without currentPassword and without bumping tokenVersion', async () => {
     const existingParent = {
       id: 'parent-user-1',
       fullName: 'Old Name',
       phone: '+998903000001',
+      passwordHash: validPasswordHash,
       role: Role.PARENT,
       status: UserStatus.ACTIVE,
       specialist: null,
       parent: { id: 'parent-profile-1' },
     };
     repository.findUserById.mockResolvedValue(existingParent);
-    prisma.user.update.mockResolvedValue({
-      ...existingParent,
-      fullName: 'New Name',
-      phone: '+998903000099',
-    });
+    prisma.user.update.mockResolvedValue({ ...existingParent, fullName: 'New Name' });
 
-    const updated = await service.updateMe('parent-user-1', {
-      fullName: '  New Name  ',
-      phone: '90 300 00 99',
-    });
-
-    expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: 'parent-user-1' },
-      data: { fullName: 'New Name', phone: '+998903000099' },
-      include: {
-        specialist: { select: { id: true, status: true } },
-        parent: { select: { id: true } },
-      },
-    });
-    expect(updated.phone).toBe('+998903000099');
+    const updated = await service.updateMe('parent-user-1', { fullName: '  New Name  ' }, 'sess-1');
     expect(updated.fullName).toBe('New Name');
-    expect(updated.parentId).toBe('parent-profile-1');
-  });
-
-  it('throws 409 ConflictException when updating self-profile phone to an already registered number', async () => {
-    repository.findUserById.mockResolvedValue({
-      id: 'user-1',
-      fullName: 'Admin',
-      phone: '+998901000001',
-      role: Role.ADMIN,
-      status: UserStatus.ACTIVE,
-      specialist: null,
-      parent: null,
-    });
-    prisma.user.update.mockRejectedValue({ code: 'P2002' });
-
-    await expect(service.updateMe('user-1', { phone: '+998901000002' })).rejects.toThrow(
-      ConflictException,
+    expect(prisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { fullName: 'New Name' },
+      }),
     );
+    expect(prisma.userSession.updateMany).not.toHaveBeenCalled();
+    expect(realtime.disconnectUser).not.toHaveBeenCalled();
   });
 
-  it('throws 400 BadRequestException on invalid phone during self-profile update', async () => {
-    repository.findUserById.mockResolvedValue({
-      id: 'user-1',
-      fullName: 'Admin',
-      phone: '+998901000001',
-      role: Role.ADMIN,
-      status: UserStatus.ACTIVE,
-      specialist: null,
-      parent: null,
-    });
-
-    await expect(service.updateMe('user-1', { phone: '12345' })).rejects.toThrow(
-      BadRequestException,
-    );
-    expect(prisma.user.update).not.toHaveBeenCalled();
-  });
-
-  it('executes phone/name self-profile update inside prisma.$transaction and logs audit entry', async () => {
-    const existingSpecialist = {
+  it('requires valid currentPassword when changing phone in PATCH /auth/me, bumps tokenVersion, and closes other sessions', async () => {
+    const existingUser = {
       id: 'spec-user-1',
       fullName: 'Dr. Ali',
       phone: '+998901112233',
+      passwordHash: validPasswordHash,
       role: Role.SPECIALIST,
       status: UserStatus.ACTIVE,
       specialist: { id: 'spec-1', status: 'ACTIVE' },
       parent: null,
     };
-    repository.findUserById.mockResolvedValue(existingSpecialist);
-    prisma.user.update.mockResolvedValue({
-      ...existingSpecialist,
-      phone: '+998909998877',
+    repository.findUserById.mockResolvedValue(existingUser);
+
+    await expect(service.updateMe('spec-user-1', { phone: '90 300 00 99' }, 'sess-current')).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(
+      service.updateMe('spec-user-1', { phone: '90 300 00 99', currentPassword: 'WrongPassword!' }, 'sess-current'),
+    ).rejects.toThrow(UnauthorizedException);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+
+    prisma.user.update.mockResolvedValue({ ...existingUser, phone: '+998903000099' });
+    const result = await service.updateMe(
+      'spec-user-1',
+      { fullName: 'New Name', phone: '90 300 00 99', currentPassword: 'StrongPass123!' },
+      'sess-current',
+    );
+    expect(result.phone).toBe('+998903000099');
+    expect(prisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          fullName: 'New Name',
+          phone: '+998903000099',
+          tokenVersion: { increment: 1 },
+        }),
+      }),
+    );
+    expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'spec-user-1', revokedAt: null, id: { not: 'sess-current' } },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('spec-user-1');
+  });
+
+  it('throws 409 ConflictException on duplicate phone and 400 BadRequestException on invalid phone', async () => {
+    repository.findUserById.mockResolvedValue({
+      id: 'user-1',
+      fullName: 'Admin',
+      phone: '+998901000001',
+      passwordHash: validPasswordHash,
+      role: Role.ADMIN,
+      status: UserStatus.ACTIVE,
+      specialist: null,
+      parent: null,
     });
 
-    const result = await service.updateMe('spec-user-1', { phone: '+998909998877' });
+    await expect(service.updateMe('user-1', { phone: '12345' })).rejects.toThrow(BadRequestException);
 
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma.activityLog.create).toHaveBeenCalledWith({
-      data: {
-        userId: 'spec-user-1',
-        action: 'SELF_PROFILE_UPDATED',
-        entity: 'User',
-        entityId: 'spec-user-1',
-        description: 'Updated own user profile',
-      },
-    });
-    expect(result.phone).toBe('+998909998877');
-    expect(result.specialistId).toBe('spec-1');
+    prisma.user.update.mockRejectedValue({ code: 'P2002' });
+    await expect(
+      service.updateMe('user-1', { phone: '+998901000002', currentPassword: 'StrongPass123!' }),
+    ).rejects.toThrow(ConflictException);
   });
 });

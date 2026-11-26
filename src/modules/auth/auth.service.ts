@@ -1,13 +1,15 @@
-import { BadRequestException, ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
-import { Role, User, UserStatus } from '@prisma/client';
+import { Prisma, Role, User, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import * as crypto from 'crypto';
+import { DomainErrorCode } from '../../common/errors/domain-codes';
 import { PrismaService } from '../../database/prisma.service';
 import { AppConfiguration } from '../../config/configuration';
 import { normalizeUzbekPhone } from '../../common/utils/phone.util';
 import { assertPasswordPolicy } from '../../common/utils/security.util';
+import { RealtimeGateway } from '../../infrastructure/realtime/realtime.gateway';
 import { AuthRepository, UserWithIdentities } from './auth.repository';
 import { UpdateSelfProfileDto } from './dto/login.dto';
 
@@ -25,25 +27,46 @@ export interface PublicUser {
   specialistLinkCode: 'OWNER_SPECIALIST_LINK_REQUIRED' | null;
 }
 
+class RefreshReuseError extends Error {}
+
 @Injectable()
 export class AuthService {
   private readonly maxLoginFailures = 5;
   private readonly lockoutMs = 15 * 60 * 1000;
-  constructor(private readonly repository: AuthRepository, private readonly prisma: PrismaService, private readonly jwt: JwtService, private readonly config: ConfigService<AppConfiguration>) {}
 
-  async login(phoneInput: string, password: string, device?: string, ip?: string): Promise<{ tokens: AuthTokens; user: PublicUser }> {
+  constructor(
+    private readonly repository: AuthRepository,
+    private readonly prisma: PrismaService,
+    private readonly jwt: JwtService,
+    private readonly config: ConfigService<AppConfiguration>,
+    @Optional() private readonly realtime?: RealtimeGateway,
+  ) {}
+
+  async login(
+    phoneInput: string,
+    password: string,
+    device?: string,
+    ip?: string,
+  ): Promise<{ tokens: AuthTokens; user: PublicUser }> {
     let phone: string;
-    try { phone = normalizeUzbekPhone(phoneInput); } catch { throw new UnauthorizedException('Invalid phone or password'); }
-    const user = await this.repository.findUserByPhone(phone);
-    const now = new Date();
-    if (!user || user.status !== UserStatus.ACTIVE || (user.lockedUntil !== null && user.lockedUntil > now)) throw new UnauthorizedException('Invalid phone or password');
-    const valid = await argon2.verify(user.passwordHash, password);
-    if (!valid) {
-      const failures = user.failedLoginCount + 1;
-      await this.repository.updateUser(user.id, { failedLoginCount: failures, lockedUntil: failures >= this.maxLoginFailures ? new Date(now.getTime() + this.lockoutMs) : null });
+    try {
+      phone = normalizeUzbekPhone(phoneInput);
+    } catch {
       throw new UnauthorizedException('Invalid phone or password');
     }
-    const updated = await this.repository.updateUser(user.id, { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now });
+    const user = await this.repository.findUserByPhone(phone);
+    const now = new Date();
+    if (!user || user.status !== UserStatus.ACTIVE || (user.lockedUntil !== null && user.lockedUntil > now)) {
+      throw new UnauthorizedException('Invalid phone or password');
+    }
+
+    const valid = await argon2.verify(user.passwordHash, password);
+    if (!valid) {
+      await this.repository.incrementLoginFailure(user.id, now, this.maxLoginFailures, this.lockoutMs);
+      throw new UnauthorizedException('Invalid phone or password');
+    }
+
+    const updated = await this.repository.recordLoginSuccess(user.id, now);
     const tokens = await this.issueSessionTokens(updated, device, ip);
     return { tokens, user: this.toPublicUser(updated) };
   }
@@ -56,7 +79,7 @@ export class AuthService {
     return this.toPublicUser(user);
   }
 
-  async updateMe(userId: string, dto: UpdateSelfProfileDto): Promise<PublicUser> {
+  async updateMe(userId: string, dto: UpdateSelfProfileDto, currentSessionId?: string): Promise<PublicUser> {
     const current = await this.repository.findUserById(userId);
     if (!current || current.status !== UserStatus.ACTIVE) {
       throw new UnauthorizedException('User account is not active');
@@ -76,6 +99,21 @@ export class AuthService {
       return this.toPublicUser(current);
     }
 
+    const phoneChanged = phone !== undefined && phone !== current.phone;
+    if (phoneChanged) {
+      if (!dto.currentPassword) {
+        throw new BadRequestException({
+          code: DomainErrorCode.VALIDATION_ERROR,
+          field: 'currentPassword',
+          message: 'Telefon raqamini o‘zgartirish uchun joriy parol majburiy',
+        });
+      }
+      const passwordValid = await argon2.verify(current.passwordHash, dto.currentPassword);
+      if (!passwordValid) {
+        throw new UnauthorizedException('Current password is incorrect');
+      }
+    }
+
     try {
       const updated = await this.prisma.$transaction(async (tx) => {
         const user = await tx.user.update({
@@ -83,23 +121,41 @@ export class AuthService {
           data: {
             ...(fullName !== undefined ? { fullName } : {}),
             ...(phone !== undefined ? { phone } : {}),
+            ...(phoneChanged ? { tokenVersion: { increment: 1 } } : {}),
           },
           include: {
             specialist: { select: { id: true, status: true } },
             parent: { select: { id: true } },
           },
         });
+
+        if (phoneChanged) {
+          await tx.userSession.updateMany({
+            where: {
+              userId,
+              revokedAt: null,
+              ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
+            },
+            data: { revokedAt: new Date() },
+          });
+        }
+
         await tx.activityLog.create({
           data: {
             userId,
-            action: 'SELF_PROFILE_UPDATED',
+            action: phoneChanged ? 'SELF_PHONE_UPDATED' : 'SELF_PROFILE_UPDATED',
             entity: 'User',
             entityId: userId,
-            description: 'Updated own user profile',
+            description: phoneChanged
+              ? 'Updated phone number, incremented tokenVersion, and closed other sessions'
+              : 'Updated own user profile',
           },
         });
         return user;
       });
+      if (phoneChanged) {
+        this.realtime?.disconnectUser(userId);
+      }
       return this.toPublicUser(updated);
     } catch (error) {
       if (this.isUniqueError(error)) {
@@ -111,10 +167,22 @@ export class AuthService {
 
   async refresh(refreshToken: string, device?: string, ip?: string): Promise<AuthTokens> {
     let payload: RefreshPayload;
-    try { payload = await this.jwt.verifyAsync<RefreshPayload>(refreshToken, { secret: this.config.getOrThrow('jwt.refreshSecret', { infer: true }) }); }
-    catch { throw new UnauthorizedException('Invalid refresh token'); }
-    const session = await this.prisma.userSession.findUnique({ where: { id: payload.sid }, include: { user: true } });
-    if (!session || session.userId !== payload.sub || session.expiresAt <= new Date()) throw new UnauthorizedException('Invalid refresh token');
+    try {
+      payload = await this.jwt.verifyAsync<RefreshPayload>(refreshToken, {
+        secret: this.config.getOrThrow('jwt.refreshSecret', { infer: true }),
+        algorithms: ['HS256'],
+      });
+    } catch {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    const session = await this.prisma.userSession.findUnique({
+      where: { id: payload.sid },
+      include: { user: true },
+    });
+    if (!session || session.userId !== payload.sub || session.expiresAt <= new Date()) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
     if (session.revokedAt) {
       await this.revokeSessionsForReuse(payload.sub);
       throw new UnauthorizedException('Refresh token reuse detected; all sessions revoked');
@@ -126,22 +194,43 @@ export class AuthService {
     ) {
       throw new UnauthorizedException('Invalid refresh token');
     }
-    const claimed = await this.prisma.userSession.updateMany({
-      where: { id: session.id, userId: payload.sub, revokedAt: null, expiresAt: { gt: new Date() } },
-      data: { revokedAt: new Date() },
-    });
-    if (claimed.count !== 1) {
-      await this.revokeSessionsForReuse(payload.sub);
-      throw new UnauthorizedException('Refresh token reuse detected; all sessions revoked');
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const now = new Date();
+        const claimed = await tx.userSession.updateMany({
+          where: { id: session.id, userId: payload.sub, revokedAt: null, expiresAt: { gt: now } },
+          data: { revokedAt: now },
+        });
+        if (claimed.count !== 1) {
+          throw new RefreshReuseError();
+        }
+        return this.issueSessionTokens(session.user, device, ip, tx);
+      });
+    } catch (error) {
+      if (error instanceof RefreshReuseError) {
+        await this.revokeSessionsForReuse(payload.sub);
+        throw new UnauthorizedException('Refresh token reuse detected; all sessions revoked');
+      }
+      throw error;
     }
-    return this.issueSessionTokens(session.user, device, ip);
   }
 
   async logout(refreshToken: string): Promise<void> {
     try {
-      const payload = await this.jwt.verifyAsync<RefreshPayload>(refreshToken, { secret: this.config.getOrThrow('jwt.refreshSecret', { infer: true }), ignoreExpiration: true });
-      await this.prisma.userSession.updateMany({ where: { id: payload.sid, userId: payload.sub, revokedAt: null }, data: { revokedAt: new Date() } });
-    } catch { /* Logout is deliberately idempotent. */ }
+      const payload = await this.jwt.verifyAsync<RefreshPayload>(refreshToken, {
+        secret: this.config.getOrThrow('jwt.refreshSecret', { infer: true }),
+        algorithms: ['HS256'],
+        ignoreExpiration: true,
+      });
+      await this.prisma.userSession.updateMany({
+        where: { id: payload.sid, userId: payload.sub, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      this.realtime?.disconnectSession(payload.sid);
+    } catch {
+      /* Logout is deliberately idempotent. */
+    }
   }
 
   async logoutAll(userId: string): Promise<void> {
@@ -149,18 +238,31 @@ export class AuthService {
       this.prisma.user.update({ where: { id: userId }, data: { tokenVersion: { increment: 1 } } }),
       this.prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
     ]);
+    this.realtime?.disconnectUser(userId);
   }
 
   async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void> {
     const user = await this.repository.findUserById(userId);
-    if (!user || !(await argon2.verify(user.passwordHash, currentPassword))) throw new UnauthorizedException('Current password is incorrect');
-    try { assertPasswordPolicy(newPassword); } catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid password'); }
+    if (!user || !(await argon2.verify(user.passwordHash, currentPassword))) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+    try {
+      assertPasswordPolicy(newPassword);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'Invalid password');
+    }
     const passwordHash = await argon2.hash(newPassword, { type: argon2.argon2id });
     await this.prisma.$transaction([
-      this.prisma.user.update({ where: { id: userId }, data: { passwordHash, passwordChangedAt: new Date(), tokenVersion: { increment: 1 } } }),
+      this.prisma.user.update({
+        where: { id: userId },
+        data: { passwordHash, passwordChangedAt: new Date(), tokenVersion: { increment: 1 } },
+      }),
       this.prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } }),
-      this.prisma.activityLog.create({ data: { userId, action: 'PASSWORD_CHANGED', entity: 'User', entityId: userId, description: 'Password changed and sessions revoked' } }),
+      this.prisma.activityLog.create({
+        data: { userId, action: 'PASSWORD_CHANGED', entity: 'User', entityId: userId, description: 'Password changed and sessions revoked' },
+      }),
     ]);
+    this.realtime?.disconnectUser(userId);
   }
 
   private hashRefreshToken(token: string): string {
@@ -175,20 +277,45 @@ export class AuthService {
     return argon2.verify(storedHash, token);
   }
 
-  private async issueSessionTokens(user: User, device?: string, ip?: string): Promise<AuthTokens> {
+  private async issueSessionTokens(
+    user: User,
+    device?: string,
+    ip?: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<AuthTokens> {
     const expiresIn = this.config.getOrThrow('jwt.refreshExpiresIn', { infer: true });
-    const expiresAt = new Date(Date.now() + this.parseDuration(expiresIn));
-    const provisional = await this.prisma.userSession.create({ data: { userId: user.id, refreshTokenHash: 'pending', device, ip, expiresAt } });
-    const refreshToken = await this.jwt.signAsync({ sub: user.id, sid: provisional.id, tv: user.tokenVersion }, { secret: this.config.getOrThrow('jwt.refreshSecret', { infer: true }), expiresIn: expiresIn as JwtSignOptions['expiresIn'] });
-    await this.prisma.userSession.update({ where: { id: provisional.id }, data: { refreshTokenHash: this.hashRefreshToken(refreshToken) } });
     const accessExpiresIn = this.config.getOrThrow('jwt.accessExpiresIn', { infer: true });
+    const expiresAt = new Date(Date.now() + this.parseDuration(expiresIn));
+    const sid = crypto.randomUUID();
+
+    const refreshToken = await this.jwt.signAsync(
+      { sub: user.id, sid, tv: user.tokenVersion },
+      {
+        secret: this.config.getOrThrow('jwt.refreshSecret', { infer: true }),
+        expiresIn: expiresIn as JwtSignOptions['expiresIn'],
+        algorithm: 'HS256',
+      },
+    );
     const accessToken = await this.jwt.signAsync(
-      { sub: user.id, sid: provisional.id, role: user.role, tv: user.tokenVersion },
+      { sub: user.id, sid, role: user.role, tv: user.tokenVersion },
       {
         secret: this.config.getOrThrow('jwt.accessSecret', { infer: true }),
         expiresIn: accessExpiresIn as JwtSignOptions['expiresIn'],
+        algorithm: 'HS256',
       },
     );
+
+    await db.userSession.create({
+      data: {
+        id: sid,
+        userId: user.id,
+        refreshTokenHash: this.hashRefreshToken(refreshToken),
+        device,
+        ip,
+        expiresAt,
+      },
+    });
+
     return { accessToken, refreshToken };
   }
 
@@ -205,13 +332,18 @@ export class AuthService {
         },
       }),
     ]);
+    this.realtime?.disconnectUser(userId);
   }
 
   private parseDuration(value: string): number {
-    const match = /^(\d+)([smhd])$/.exec(value); if (!match) throw new Error('JWT_REFRESH_EXPIRES_IN must use a number followed by s, m, h, or d');
-    const amount = Number(match[1]); const unit = match[2]; const multiplier = unit === 's' ? 1000 : unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : 86_400_000;
+    const match = /^(\d+)([smhd])$/.exec(value);
+    if (!match) throw new Error('JWT_REFRESH_EXPIRES_IN must use a number followed by s, m, h, or d');
+    const amount = Number(match[1]);
+    const unit = match[2];
+    const multiplier = unit === 's' ? 1000 : unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : 86_400_000;
     return amount * multiplier;
   }
+
   private isUniqueError(error: unknown): boolean {
     return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
   }

@@ -1,5 +1,7 @@
 import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Role } from '@prisma/client';
+import { LOGIN_THROTTLE_KEY } from '../../common/decorators/login-throttle.decorator';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { UpdateSelfProfileDto } from './dto/login.dto';
@@ -21,12 +23,9 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
     controller = new AuthController(mockAuthService as unknown as AuthService);
   });
 
-  it('has @Throttle decorator configured on login endpoint with 5 requests per 60s', () => {
-    const limit = Reflect.getMetadata('THROTTLER:LIMITdefault', AuthController.prototype.login);
-    const ttl = Reflect.getMetadata('THROTTLER:TTLdefault', AuthController.prototype.login);
-
-    expect(limit).toBe(5);
-    expect(ttl).toBe(60_000);
+  it('marks login endpoint with @LoginThrottle() for centralized ConfigService rate limiting', () => {
+    const enabled = Reflect.getMetadata(LOGIN_THROTTLE_KEY, AuthController.prototype.login);
+    expect(enabled).toBe(true);
   });
 
   it('login delegates to AuthService and sets cookie', async () => {
@@ -83,15 +82,53 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
     );
   });
 
-  it('rejects refresh requests from an untrusted browser origin', async () => {
-    const mockReq: any = {
+  it('rejects refresh requests from an untrusted Origin or untrusted Referer header', async () => {
+    const badOriginReq: any = {
       headers: { origin: 'https://attacker.example' },
+      cookies: { refresh_token: 'cookie-refresh-token' },
+    };
+    const badRefererReq: any = {
+      headers: { referer: 'https://evil.example/phish.html' },
       cookies: { refresh_token: 'cookie-refresh-token' },
     };
     const mockRes: any = { cookie: jest.fn() };
 
-    await expect(controller.refresh({}, mockReq, mockRes)).rejects.toThrow(ForbiddenException);
+    await expect(controller.refresh({}, badOriginReq, mockRes)).rejects.toThrow(ForbiddenException);
+    await expect(controller.refresh({}, badRefererReq, mockRes)).rejects.toThrow(ForbiddenException);
     expect(mockAuthService.refresh).not.toHaveBeenCalled();
+  });
+
+  it('sets secure + sameSite=none cookie flags when COOKIE_SECURE=true or production', async () => {
+    const prodConfig = {
+      get: jest.fn((key: string) => {
+        if (key === 'nodeEnv') return 'production';
+        if (key === 'cookies.secure') return true;
+        if (key === 'cookies.domain') return undefined;
+        if (key === 'jwt.refreshExpiresIn') return '7d';
+        return undefined;
+      }),
+    } as unknown as ConfigService<any>;
+    const prodController = new AuthController(mockAuthService as unknown as AuthService, prodConfig);
+    mockAuthService.login.mockResolvedValue({
+      tokens: { accessToken: 'a1', refreshToken: 'r1' },
+      user: { id: 'u1', phone: '+998901234567' },
+    });
+    const mockRes: any = { cookie: jest.fn() };
+    await prodController.login(
+      { phone: '+998901234567', password: 'Password123!' },
+      { headers: {}, ip: '127.0.0.1' } as any,
+      mockRes,
+    );
+    expect(mockRes.cookie).toHaveBeenCalledWith(
+      'refresh_token',
+      'r1',
+      expect.objectContaining({
+        httpOnly: true,
+        secure: true,
+        sameSite: 'none',
+        path: '/api/v1/auth',
+      }),
+    );
   });
 
   it('revokes the refresh session and clears its cookie on logout', async () => {
@@ -111,7 +148,7 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
   });
 
   it('getMe and updateMe scope operations strictly to the JWT authenticated user', async () => {
-    const jwtUser = { id: 'jwt-parent-user', role: Role.PARENT, tokenVersion: 0 };
+    const jwtUser = { id: 'jwt-parent-user', sessionId: 'sess-1', role: Role.PARENT, tokenVersion: 0 };
     mockAuthService.getMe.mockResolvedValue({ authUserId: 'jwt-parent-user', parentId: 'parent-1' });
     mockAuthService.updateMe.mockResolvedValue({ authUserId: 'jwt-parent-user', fullName: 'Updated' });
 
@@ -125,7 +162,7 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
       authUserId: 'jwt-parent-user',
       fullName: 'Updated',
     });
-    expect(mockAuthService.updateMe).toHaveBeenCalledWith('jwt-parent-user', { fullName: 'Updated' });
+    expect(mockAuthService.updateMe).toHaveBeenCalledWith('jwt-parent-user', { fullName: 'Updated' }, 'sess-1');
   });
 
   it.each([

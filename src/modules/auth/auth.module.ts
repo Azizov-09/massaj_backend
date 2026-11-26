@@ -14,6 +14,8 @@ import { AuthService } from './auth.service';
       inject: [ConfigService],
       useFactory: (config: ConfigService<AppConfiguration>) => ({
         secret: config.getOrThrow('jwt.accessSecret', { infer: true }),
+        signOptions: { algorithm: 'HS256' },
+        verifyOptions: { algorithms: ['HS256'] },
       }),
     }),
   ],

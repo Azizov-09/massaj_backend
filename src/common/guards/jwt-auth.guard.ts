@@ -27,7 +27,10 @@ export class JwtAuthGuard implements CanActivate {
     if (!authorization?.startsWith('Bearer ')) throw new UnauthorizedException('Missing access token');
     try {
       const secret = this.config.get('jwt.accessSecret', { infer: true }) || process.env.JWT_ACCESS_SECRET;
-      const payload = await this.jwt.verifyAsync<AccessPayload>(authorization.slice(7), { secret });
+      const payload = await this.jwt.verifyAsync<AccessPayload>(authorization.slice(7), {
+        secret,
+        algorithms: ['HS256'],
+      });
       if (!payload.sid) throw new UnauthorizedException('Access token is not bound to a session');
       const [user, session] = await Promise.all([
         this.prisma.user.findUnique({

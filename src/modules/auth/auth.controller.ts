@@ -1,4 +1,5 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Patch, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, HttpCode, Optional, Patch, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -7,28 +8,27 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Request, Response } from 'express';
-import { Throttle } from '@nestjs/throttler';
+import { AppConfiguration } from '../../config/configuration';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { LoginThrottle } from '../../common/decorators/login-throttle.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { RequestUser } from '../../common/types/request-user.type';
 import { ChangePasswordDto, LoginDto, RefreshDto, UpdateSelfProfileDto } from './dto/login.dto';
 import { AuthService } from './auth.service';
-import { durationToMilliseconds, trustedFrontendOrigins } from '../../common/utils/http-config.util';
+import { durationToMilliseconds, normalizeHttpOrigin, trustedFrontendOrigins } from '../../common/utils/http-config.util';
 
 @ApiTags('Authentication')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    @Optional() private readonly config?: ConfigService<AppConfiguration>,
+  ) {}
 
   @Public()
   @Post('login')
   @HttpCode(200)
-  @Throttle({
-    default: {
-      limit: Number(process.env.LOGIN_THROTTLE_LIMIT ?? 5),
-      ttl: Number(process.env.LOGIN_THROTTLE_TTL ?? 60_000),
-    },
-  })
+  @LoginThrottle()
   @ApiOperation({
     summary: 'User Login',
     description:
@@ -135,32 +135,39 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Unauthorized.' })
   @ApiResponse({ status: 409, description: 'Phone number already registered.' })
   updateMe(@CurrentUser() user: RequestUser, @Body() dto: UpdateSelfProfileDto) {
-    return this.auth.updateMe(user.id, dto);
+    return this.auth.updateMe(user.id, dto, user.sessionId);
   }
 
-  private setRefreshCookie(response: Response, refreshToken: string): void {
-    // Cross-origin (vercel.app → VPS): sameSite='none' + secure=true required.
-    // localhost dev: sameSite='lax', secure=false is sufficient.
-    const isSecure = process.env.COOKIE_SECURE === 'true';
-    response.cookie('refresh_token', refreshToken, {
+  private cookieSecuritySettings(): {
+    httpOnly: true;
+    sameSite: 'none' | 'lax';
+    secure: boolean;
+    path: string;
+    domain?: string;
+  } {
+    const isProd = (this.config?.get('nodeEnv', { infer: true }) ?? process.env.NODE_ENV) === 'production';
+    const configuredSecure = this.config?.get('cookies.secure', { infer: true }) ?? process.env.COOKIE_SECURE === 'true';
+    const isSecure = isProd || configuredSecure;
+    const domain = this.config?.get('cookies.domain', { infer: true }) ?? process.env.COOKIE_DOMAIN;
+    return {
       httpOnly: true,
       sameSite: isSecure ? 'none' : 'lax',
       secure: isSecure,
-      maxAge: durationToMilliseconds(process.env.JWT_REFRESH_EXPIRES_IN ?? '7d'),
       path: '/api/v1/auth',
-      ...(process.env.COOKIE_DOMAIN ? { domain: process.env.COOKIE_DOMAIN } : {}),
+      ...(domain ? { domain } : {}),
+    };
+  }
+
+  private setRefreshCookie(response: Response, refreshToken: string): void {
+    const refreshExpires = this.config?.get('jwt.refreshExpiresIn', { infer: true }) ?? process.env.JWT_REFRESH_EXPIRES_IN ?? '7d';
+    response.cookie('refresh_token', refreshToken, {
+      ...this.cookieSecuritySettings(),
+      maxAge: durationToMilliseconds(refreshExpires),
     });
   }
 
   private clearRefreshCookie(response: Response): void {
-    const isSecure = process.env.COOKIE_SECURE === 'true';
-    response.clearCookie('refresh_token', {
-      httpOnly: true,
-      sameSite: isSecure ? 'none' : 'lax',
-      secure: isSecure,
-      path: '/api/v1/auth',
-      ...(process.env.COOKIE_DOMAIN ? { domain: process.env.COOKIE_DOMAIN } : {}),
-    });
+    response.clearCookie('refresh_token', this.cookieSecuritySettings());
   }
 
   private getRefreshToken(dto: RefreshDto, request: Request): string {
@@ -172,9 +179,33 @@ export class AuthController {
   }
 
   private assertTrustedOrigin(request: Request): void {
-    const origin = request.headers.origin;
-    if (!origin) return;
     const trusted = new Set(trustedFrontendOrigins());
-    if (!trusted.has(origin)) throw new ForbiddenException('Untrusted request origin');
+    const originHeader = request.headers.origin;
+    if (originHeader) {
+      let normalized: string;
+      try {
+        normalized = normalizeHttpOrigin(originHeader);
+      } catch {
+        throw new ForbiddenException('Invalid request origin');
+      }
+      if (!trusted.has(normalized)) {
+        throw new ForbiddenException('Untrusted request origin');
+      }
+      return;
+    }
+
+    // Non-browser / mobile clients may omit Origin; if Referer is present, enforce trusted origin on it too.
+    const refererHeader = request.headers.referer;
+    if (typeof refererHeader === 'string' && refererHeader.trim().length > 0) {
+      let normalizedReferer: string;
+      try {
+        normalizedReferer = normalizeHttpOrigin(refererHeader);
+      } catch {
+        throw new ForbiddenException('Invalid request referer');
+      }
+      if (!trusted.has(normalizedReferer)) {
+        throw new ForbiddenException('Untrusted request referer');
+      }
+    }
   }
 }
