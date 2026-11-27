@@ -467,6 +467,69 @@ describe('Part C Backfill CLI Guards and Reconciliation Docs', () => {
       expect(applied.created).toBe(1);
       expect(mockPrisma.appointmentBillingState.create).toHaveBeenCalledTimes(1);
     });
+
+    it('routes COMPLETED/PRESENT appointments without billingState or SESSION_CHARGE into reviewRequired and never infers FREE or charges', () => {
+      const plan = planBillingStateBackfill(
+        [
+          {
+            id: 'appt-present-no-charge',
+            parentId: 'p1',
+            status: AppointmentStatus.COMPLETED,
+            attendanceStatus: 'PRESENT',
+            attendanceRowStatus: 'PRESENT',
+            priceSnapshot: 150_000,
+            hasBillingState: false,
+          },
+          {
+            id: 'appt-completed-no-att',
+            parentId: 'p1',
+            status: AppointmentStatus.COMPLETED,
+            attendanceStatus: null,
+            attendanceRowStatus: null,
+            assignmentPriceSnapshot: 120_000,
+            hasBillingState: false,
+          },
+          {
+            id: 'appt-legacy-zero-price',
+            parentId: 'p1',
+            status: AppointmentStatus.COMPLETED,
+            attendanceStatus: 'PRESENT',
+            priceSnapshot: 0,
+            hasBillingState: false,
+          },
+          {
+            id: 'appt-scheduled-no-charge',
+            parentId: 'p1',
+            status: AppointmentStatus.SCHEDULED,
+            attendanceStatus: null,
+            priceSnapshot: 120_000,
+            hasBillingState: false,
+          },
+        ],
+        [],
+      );
+
+      expect(plan.creates).toEqual([]);
+      expect(plan.blocked).toEqual([]);
+      expect(plan.skippedNoCharges).toBe(1);
+      expect(plan.reviewRequired).toEqual([
+        expect.objectContaining({
+          appointmentId: 'appt-present-no-charge',
+          classification: 'PRESENT_NO_BILLING_STATE_NO_CHARGE',
+          effectivePriceSnapshot: 150_000,
+        }),
+        expect.objectContaining({
+          appointmentId: 'appt-completed-no-att',
+          classification: 'COMPLETED_WITHOUT_ATTENDANCE_NO_CHARGE',
+          effectivePriceSnapshot: 120_000,
+        }),
+        expect.objectContaining({
+          appointmentId: 'appt-legacy-zero-price',
+          classification: 'LEGACY_ZERO_PRICE_UNVERIFIED',
+          effectivePriceSnapshot: 0,
+        }),
+      ]);
+    });
   });
 
   describe('assertP3bIntegrationDatabaseUrl fail-closed guard', () => {

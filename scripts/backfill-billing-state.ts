@@ -1,4 +1,11 @@
-import { AppointmentStatus, AppointmentBillingStatus, PrismaClient, TransactionDirection, TransactionType } from '@prisma/client';
+import {
+  AppointmentStatus,
+  AppointmentBillingStatus,
+  AttendanceStatus,
+  PrismaClient,
+  TransactionDirection,
+  TransactionType,
+} from '@prisma/client';
 import { assertSafeCliTarget } from './lib/cli-guard';
 
 export interface BillingStateBackfillAppointmentRow {
@@ -6,6 +13,10 @@ export interface BillingStateBackfillAppointmentRow {
   parentId: string;
   status: AppointmentStatus;
   hasBillingState: boolean;
+  attendanceStatus?: AttendanceStatus | null;
+  attendanceRowStatus?: AttendanceStatus | null;
+  priceSnapshot?: number | null;
+  assignmentPriceSnapshot?: number | null;
 }
 
 export interface BillingStateBackfillTxRow {
@@ -33,12 +44,28 @@ export interface BillingStateBackfillBlockedItem {
   transactionIds: string[];
 }
 
+export type BillingStateReviewCategory =
+  | 'PRESENT_NO_BILLING_STATE_NO_CHARGE'
+  | 'COMPLETED_WITHOUT_ATTENDANCE_NO_CHARGE'
+  | 'LEGACY_ZERO_PRICE_UNVERIFIED';
+
+export interface BillingStateBackfillReviewItem {
+  appointmentId: string;
+  status: AppointmentStatus;
+  attendanceStatus: AttendanceStatus | null;
+  attendanceRowStatus: AttendanceStatus | null;
+  effectivePriceSnapshot: number | null;
+  classification: BillingStateReviewCategory;
+  reason: string;
+}
+
 export function planBillingStateBackfill(
   appointments: readonly BillingStateBackfillAppointmentRow[],
   transactions: readonly BillingStateBackfillTxRow[],
 ): {
   creates: BillingStateBackfillCreateItem[];
   blocked: BillingStateBackfillBlockedItem[];
+  reviewRequired: BillingStateBackfillReviewItem[];
   skippedExisting: number;
   skippedNoCharges: number;
 } {
@@ -54,6 +81,7 @@ export function planBillingStateBackfill(
 
   const creates: BillingStateBackfillCreateItem[] = [];
   const blocked: BillingStateBackfillBlockedItem[] = [];
+  const reviewRequired: BillingStateBackfillReviewItem[] = [];
   let skippedExisting = 0;
   let skippedNoCharges = 0;
 
@@ -65,7 +93,53 @@ export function planBillingStateBackfill(
 
     const apptTxs = txsByAppt.get(appt.id) ?? [];
     if (apptTxs.length === 0) {
-      skippedNoCharges += 1;
+      const attendedOutcome =
+        appt.attendanceStatus === AttendanceStatus.PRESENT ||
+        appt.attendanceStatus === AttendanceStatus.LATE ||
+        appt.attendanceRowStatus === AttendanceStatus.PRESENT ||
+        appt.attendanceRowStatus === AttendanceStatus.LATE;
+      const isCompletedStatus = appt.status === AppointmentStatus.COMPLETED;
+
+      if (!attendedOutcome && !isCompletedStatus) {
+        skippedNoCharges += 1;
+        continue;
+      }
+
+      const effectivePrice = appt.priceSnapshot ?? appt.assignmentPriceSnapshot ?? null;
+      if (effectivePrice === 0) {
+        reviewRequired.push({
+          appointmentId: appt.id,
+          status: appt.status,
+          attendanceStatus: appt.attendanceStatus ?? null,
+          attendanceRowStatus: appt.attendanceRowStatus ?? null,
+          effectivePriceSnapshot: 0,
+          classification: 'LEGACY_ZERO_PRICE_UNVERIFIED',
+          reason:
+            'Zero-price completed/present appointment has no AppointmentBillingState; FREE state is never inferred without manual verification',
+        });
+      } else if (attendedOutcome) {
+        reviewRequired.push({
+          appointmentId: appt.id,
+          status: appt.status,
+          attendanceStatus: appt.attendanceStatus ?? null,
+          attendanceRowStatus: appt.attendanceRowStatus ?? null,
+          effectivePriceSnapshot: effectivePrice,
+          classification: 'PRESENT_NO_BILLING_STATE_NO_CHARGE',
+          reason:
+            'PRESENT/LATE appointment has no AppointmentBillingState and no SESSION_CHARGE; missing charge/waiver requires manual review',
+        });
+      } else {
+        reviewRequired.push({
+          appointmentId: appt.id,
+          status: appt.status,
+          attendanceStatus: appt.attendanceStatus ?? null,
+          attendanceRowStatus: appt.attendanceRowStatus ?? null,
+          effectivePriceSnapshot: effectivePrice,
+          classification: 'COMPLETED_WITHOUT_ATTENDANCE_NO_CHARGE',
+          reason:
+            'Appointment status is COMPLETED without PRESENT attendance outcome or SESSION_CHARGE; requires manual classification before backfill',
+        });
+      }
       continue;
     }
 
@@ -148,7 +222,7 @@ export function planBillingStateBackfill(
     });
   }
 
-  return { creates, blocked, skippedExisting, skippedNoCharges };
+  return { creates, blocked, reviewRequired, skippedExisting, skippedNoCharges };
 }
 
 export async function backfillBillingState(prisma: PrismaClient, apply: boolean) {
@@ -158,12 +232,19 @@ export async function backfillBillingState(prisma: PrismaClient, apply: boolean)
         OR: [
           { billingState: { isNot: null } },
           { transactions: { some: { type: TransactionType.SESSION_CHARGE } } },
+          { status: AppointmentStatus.COMPLETED },
+          { attendanceStatus: { in: [AttendanceStatus.PRESENT, AttendanceStatus.LATE] } },
+          { attendance: { is: { status: { in: [AttendanceStatus.PRESENT, AttendanceStatus.LATE] } } } },
         ],
       },
       select: {
         id: true,
         parentId: true,
         status: true,
+        attendanceStatus: true,
+        priceSnapshot: true,
+        assignment: { select: { priceSnapshot: true } },
+        attendance: { select: { status: true } },
         billingState: { select: { id: true } },
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -193,6 +274,10 @@ export async function backfillBillingState(prisma: PrismaClient, apply: boolean)
       parentId: a.parentId,
       status: a.status,
       hasBillingState: a.billingState !== null,
+      attendanceStatus: a.attendanceStatus,
+      attendanceRowStatus: a.attendance?.status ?? null,
+      priceSnapshot: a.priceSnapshot,
+      assignmentPriceSnapshot: a.assignment?.priceSnapshot ?? null,
     })),
     chargeTxs,
   );
@@ -229,6 +314,8 @@ export async function backfillBillingState(prisma: PrismaClient, apply: boolean)
     skippedNoCharges: plan.skippedNoCharges,
     blockedCount: plan.blocked.length,
     blocked: plan.blocked,
+    reviewRequiredCount: plan.reviewRequired.length,
+    reviewRequired: plan.reviewRequired,
   };
 }
 
