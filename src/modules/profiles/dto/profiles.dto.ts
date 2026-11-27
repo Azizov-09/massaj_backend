@@ -47,6 +47,13 @@ export class CreateParentDto extends CreateUserProfileDto {
   @IsString()
   @Length(1, 500)
   address?: string | null;
+
+  @ApiPropertyOptional({ description: 'Administrative note for parent family card', nullable: true })
+  @Transform(emptyStringToNull)
+  @IsOptional()
+  @IsString()
+  @Length(1, 1000)
+  notes?: string | null;
 }
 
 export class UpdateParentDto {
@@ -68,6 +75,13 @@ export class UpdateParentDto {
   @IsString()
   @Length(1, 500)
   address?: string | null;
+
+  @ApiPropertyOptional({ description: 'Administrative note; empty string clears it', nullable: true })
+  @Transform(emptyStringToNull)
+  @IsOptional()
+  @IsString()
+  @Length(1, 1000)
+  notes?: string | null;
 }
 
 export class UpdateParentStatusDto {

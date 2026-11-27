@@ -9,8 +9,16 @@ import { CreateChildDto, ChildQueryDto, LinkParentDto, UpdateChildDto } from './
 export class ChildrenService {
   constructor(private readonly prisma: PrismaService, private readonly access: AccessService) {}
   async create(dto: CreateChildDto, actorId: string) {
-    const child = await this.prisma.child.create({ data: { ...dto, birthDate: new Date(dto.birthDate) } });
-    await this.log(actorId, 'CHILD_CREATED', child.id, 'Created child profile'); return child;
+    const child = await this.prisma.child.create({
+      data: {
+        ...dto,
+        firstName: dto.firstName.trim(),
+        lastName: dto.lastName?.trim() ?? '',
+        birthDate: new Date(dto.birthDate),
+      },
+    });
+    await this.log(actorId, 'CHILD_CREATED', child.id, 'Created child profile');
+    return child;
   }
   async list(query: ChildQueryDto, user: RequestUser) {
     const term = query.search?.trim();
@@ -54,7 +62,20 @@ export class ChildrenService {
     return { items, meta: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) } };
   }
   async get(id: string, user: RequestUser) { await this.access.assertChildAccess(user, id); const child = await this.prisma.child.findUnique({ where: { id }, include: { parents: { include: { parent: { include: { user: { select: { id: true, fullName: true, phone: true } } } } } } } }); if (!child) throw new NotFoundException('Child not found'); return child; }
-  async update(id: string, dto: UpdateChildDto, actorId: string) { await this.requireChild(id); const item = await this.prisma.child.update({ where: { id }, data: { ...dto, birthDate: dto.birthDate ? new Date(dto.birthDate) : undefined } }); await this.log(actorId, 'CHILD_UPDATED', id, 'Updated child profile'); return item; }
+  async update(id: string, dto: UpdateChildDto, actorId: string) {
+    await this.requireChild(id);
+    const item = await this.prisma.child.update({
+      where: { id },
+      data: {
+        ...dto,
+        ...(dto.firstName !== undefined ? { firstName: dto.firstName.trim() } : {}),
+        ...(dto.lastName !== undefined ? { lastName: dto.lastName.trim() } : {}),
+        birthDate: dto.birthDate ? new Date(dto.birthDate) : undefined,
+      },
+    });
+    await this.log(actorId, 'CHILD_UPDATED', id, 'Updated child profile');
+    return item;
+  }
   async archive(id: string, actorId: string) { await this.requireChild(id); const item = await this.prisma.child.update({ where: { id }, data: { status: ChildStatus.ARCHIVED } }); await this.log(actorId, 'CHILD_ARCHIVED', id, 'Archived child'); return item; }
   async restore(id: string, actorId: string) { await this.requireChild(id); const item = await this.prisma.child.update({ where: { id }, data: { status: ChildStatus.ACTIVE } }); await this.log(actorId, 'CHILD_RESTORED', id, 'Restored child'); return item; }
   async parents(childId: string, user: RequestUser) { await this.access.assertChildAccess(user, childId); return this.prisma.childParent.findMany({ where: { childId }, include: { parent: { include: { user: { select: { id: true, fullName: true, phone: true } } } } } }); }

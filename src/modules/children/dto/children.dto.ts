@@ -1,18 +1,27 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ChildStatus, Gender } from '@prisma/client';
-import { Type } from 'class-transformer';
-import { IsBoolean, IsDateString, IsEnum, IsInt, IsOptional, IsString, Length, Max, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsBoolean, IsDateString, IsEnum, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
+
+const trimString = ({ value }: { value: unknown }): unknown =>
+  typeof value === 'string' ? value.trim() : value;
+
+const emptyStringToNull = ({ value }: { value: unknown }): unknown =>
+  typeof value === 'string' ? value.trim() || null : value;
 
 export class CreateChildDto {
   @ApiProperty({ description: 'Child first name' })
+  @Transform(trimString)
   @IsString()
   @Length(1, 100)
   firstName!: string;
 
-  @ApiProperty({ description: 'Child last name' })
+  @ApiPropertyOptional({ description: 'Child last name (optional for single-word names)' })
+  @Transform(trimString)
+  @IsOptional()
   @IsString()
-  @Length(1, 100)
-  lastName!: string;
+  @MaxLength(100)
+  lastName?: string;
 
   @ApiProperty({ description: 'Child birth date (YYYY-MM-DD)' })
   @IsDateString()
@@ -22,30 +31,34 @@ export class CreateChildDto {
   @IsEnum(Gender)
   gender!: Gender;
 
-  @ApiPropertyOptional({ description: 'Residential address' })
+  @ApiPropertyOptional({ description: 'Residential address', nullable: true })
+  @Transform(emptyStringToNull)
   @IsOptional()
   @IsString()
   @Length(1, 500)
-  address?: string;
+  address?: string | null;
 
-  @ApiPropertyOptional({ description: 'General intake / administrative notes' })
+  @ApiPropertyOptional({ description: 'General intake / administrative notes', nullable: true })
+  @Transform(emptyStringToNull)
   @IsOptional()
   @IsString()
   @Length(1, 5000)
-  notes?: string;
+  notes?: string | null;
 }
 
 export class UpdateChildDto {
   @ApiPropertyOptional({ description: 'Child first name' })
+  @Transform(trimString)
   @IsOptional()
   @IsString()
   @Length(1, 100)
   firstName?: string;
 
-  @ApiPropertyOptional({ description: 'Child last name' })
+  @ApiPropertyOptional({ description: 'Child last name (optional for single-word names)' })
+  @Transform(trimString)
   @IsOptional()
   @IsString()
-  @Length(1, 100)
+  @MaxLength(100)
   lastName?: string;
 
   @ApiPropertyOptional({ description: 'Child birth date (YYYY-MM-DD)' })
@@ -58,17 +71,19 @@ export class UpdateChildDto {
   @IsEnum(Gender)
   gender?: Gender;
 
-  @ApiPropertyOptional({ description: 'Residential address' })
+  @ApiPropertyOptional({ description: 'Residential address', nullable: true })
+  @Transform(emptyStringToNull)
   @IsOptional()
   @IsString()
   @Length(1, 500)
-  address?: string;
+  address?: string | null;
 
-  @ApiPropertyOptional({ description: 'General intake / administrative notes' })
+  @ApiPropertyOptional({ description: 'General intake / administrative notes', nullable: true })
+  @Transform(emptyStringToNull)
   @IsOptional()
   @IsString()
   @Length(1, 5000)
-  notes?: string;
+  notes?: string | null;
 }
 
 export class LinkParentDto {
