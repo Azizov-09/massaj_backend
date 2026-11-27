@@ -66,7 +66,7 @@ export class AuthController {
     return { accessToken: tokens.accessToken };
   }
 
-  @ApiBearerAuth()
+  @Public()
   @Post('logout')
   @HttpCode(204)
   @ApiOperation({
@@ -75,10 +75,12 @@ export class AuthController {
   })
   @ApiBody({ type: RefreshDto })
   @ApiResponse({ status: 204, description: 'Logged out successfully.' })
-  @ApiResponse({ status: 401, description: 'Unauthorized.' })
   async logout(@Body() dto: RefreshDto, @Req() request: Request, @Res({ passthrough: true }) response: Response): Promise<void> {
     this.assertTrustedOrigin(request);
-    await this.auth.logout(this.getRefreshToken(dto, request));
+    const token = this.getOptionalRefreshToken(dto, request);
+    if (token) {
+      await this.auth.logout(token);
+    }
     this.clearRefreshCookie(response);
   }
 
@@ -134,8 +136,23 @@ export class AuthController {
   @ApiResponse({ status: 400, description: 'Validation error or non-whitelisted field rejected.' })
   @ApiResponse({ status: 401, description: 'Unauthorized.' })
   @ApiResponse({ status: 409, description: 'Phone number already registered.' })
-  updateMe(@CurrentUser() user: RequestUser, @Body() dto: UpdateSelfProfileDto) {
-    return this.auth.updateMe(user.id, dto, user.sessionId);
+  async updateMe(
+    @CurrentUser() user: RequestUser,
+    @Body() dto: UpdateSelfProfileDto,
+    @Res({ passthrough: true }) response?: Response,
+  ) {
+    const previousPhone =
+      dto.phone !== undefined ? (await this.auth.getMe(user.id))?.phone : undefined;
+    const updated = await this.auth.updateMe(user.id, dto);
+    if (
+      previousPhone !== undefined &&
+      updated.phone !== previousPhone &&
+      response &&
+      typeof response.clearCookie === 'function'
+    ) {
+      this.clearRefreshCookie(response);
+    }
+    return updated;
   }
 
   private cookieSecuritySettings(): {
@@ -179,10 +196,14 @@ export class AuthController {
     response.clearCookie('refresh_token', this.cookieSecuritySettings());
   }
 
-  private getRefreshToken(dto: RefreshDto, request: Request): string {
+  private getOptionalRefreshToken(dto: RefreshDto, request: Request): string | undefined {
     const cookies = request.cookies as Record<string, unknown> | undefined;
     const cookieToken = cookies?.refresh_token;
-    const token = typeof cookieToken === 'string' ? cookieToken : dto.refreshToken;
+    return typeof cookieToken === 'string' && cookieToken.length > 0 ? cookieToken : dto.refreshToken;
+  }
+
+  private getRefreshToken(dto: RefreshDto, request: Request): string {
+    const token = this.getOptionalRefreshToken(dto, request);
     if (!token) throw new UnauthorizedException('Refresh token is required');
     return token;
   }
@@ -190,7 +211,7 @@ export class AuthController {
   private assertTrustedOrigin(request: Request): void {
     const trusted = new Set(trustedFrontendOrigins());
     const originHeader = request.headers.origin;
-    if (originHeader) {
+    if (originHeader !== undefined) {
       let normalized: string;
       try {
         normalized = normalizeHttpOrigin(originHeader);

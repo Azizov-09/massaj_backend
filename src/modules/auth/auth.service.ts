@@ -79,7 +79,7 @@ export class AuthService {
     return this.toPublicUser(user);
   }
 
-  async updateMe(userId: string, dto: UpdateSelfProfileDto, currentSessionId?: string): Promise<PublicUser> {
+  async updateMe(userId: string, dto: UpdateSelfProfileDto): Promise<PublicUser> {
     const current = await this.repository.findUserById(userId);
     if (!current || current.status !== UserStatus.ACTIVE) {
       throw new UnauthorizedException('User account is not active');
@@ -134,7 +134,6 @@ export class AuthService {
             where: {
               userId,
               revokedAt: null,
-              ...(currentSessionId ? { id: { not: currentSessionId } } : {}),
             },
             data: { revokedAt: new Date() },
           });
@@ -147,7 +146,7 @@ export class AuthService {
             entity: 'User',
             entityId: userId,
             description: phoneChanged
-              ? 'Updated phone number, incremented tokenVersion, and closed other sessions'
+              ? 'Updated phone number, incremented tokenVersion, and revoked all sessions'
               : 'Updated own user profile',
           },
         });

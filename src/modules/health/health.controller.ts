@@ -50,6 +50,7 @@ export class HealthController {
         status: migrations.healthy ? 'up' : 'error',
         appliedCount: migrations.appliedCount,
         unfinishedCount: migrations.unfinishedCount,
+        pendingCount: migrations.pendingCount ?? 0,
       },
       redis,
       timestamp: new Date().toISOString(),

@@ -164,7 +164,8 @@ export class AdminsService {
       current.role === Role.SUPER_ADMIN &&
       ((dto.role !== undefined && dto.role !== Role.SUPER_ADMIN) ||
         (statusVal !== undefined && statusVal !== UserStatus.ACTIVE));
-    const securityChanged = Boolean(dto.role || statusVal || passwordHash);
+    const phoneChanged = Boolean(phone && phone !== current.phone);
+    const securityChanged = Boolean(dto.role || statusVal || passwordHash || phoneChanged);
     try {
       const updated = await this.prisma.$transaction(async (tx) => {
         if (removesSuperAdmin) {
