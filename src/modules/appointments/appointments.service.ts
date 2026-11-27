@@ -21,8 +21,11 @@ import { IdempotencyService } from '../../common/idempotency/idempotency.service
 import {
   acquireCanonicalAdvisoryLocks,
   appointmentLockKey,
+  assignmentLockKey,
+  childLockKey,
   isPrismaUniqueViolation,
   runSerializableTx,
+  specialistLockKey,
 } from '../../common/idempotency/idempotency.util';
 import {
   assertMaxDateRangeSpan,
@@ -99,9 +102,9 @@ export class AppointmentsService {
           await this.scheduling.authorizeOwnerSpecialist(user);
         },
         run: async (tx) => {
-          const lockKeys = [`assignment:${dto.assignmentId}`, `child:${dto.childId}`];
+          const lockKeys = [assignmentLockKey(dto.assignmentId), childLockKey(dto.childId)];
           if (dto.rescheduledFrom) {
-            lockKeys.push(`reschedule:${dto.rescheduledFrom}`);
+            lockKeys.push(appointmentLockKey(dto.rescheduledFrom));
           }
           await acquireCanonicalAdvisoryLocks(tx, lockKeys);
 
@@ -147,8 +150,8 @@ export class AppointmentsService {
           const specialistId = assignment.specialistId ?? ownerSpecialistId;
           await this.scheduling.requireActiveSpecialist(tx, specialistId);
 
-          // Acquire specialist lock in strict lexicographical step if not yet locked ('specialist:' > 'reschedule:' > 'child:' > 'assignment:')
-          await acquireCanonicalAdvisoryLocks(tx, [`specialist:${specialistId}`]);
+          // Acquire specialist lock in strict canonical order ('1_wallet' < '2_assignment' < '3_appointment' < '4_child' < '5_specialist')
+          await acquireCanonicalAdvisoryLocks(tx, [specialistLockKey(specialistId)]);
 
           const excludedIds: string[] = [];
 

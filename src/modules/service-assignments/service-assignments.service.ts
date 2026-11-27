@@ -12,7 +12,10 @@ import { DomainErrorCode } from '../../common/errors/domain-codes';
 import { IdempotencyService } from '../../common/idempotency/idempotency.service';
 import {
   acquireCanonicalAdvisoryLocks,
+  assignmentLockKey,
+  childLockKey,
   isPrismaUniqueViolation,
+  specialistLockKey,
 } from '../../common/idempotency/idempotency.util';
 import { AccessService } from '../../common/services/access.service';
 import {
@@ -94,8 +97,8 @@ export class ServiceAssignmentsService {
         },
         run: async (tx) => {
           await acquireCanonicalAdvisoryLocks(tx, [
-            `child:${dto.childId}`,
-            `specialist:${specialistId}`,
+            childLockKey(dto.childId),
+            specialistLockKey(specialistId),
           ]);
 
           const [{ service }, billingParent, timeZone] = await Promise.all([
@@ -226,7 +229,7 @@ export class ServiceAssignmentsService {
           await this.scheduling.authorizeOwnerSpecialist(user);
         },
         run: async (tx) => {
-          await acquireCanonicalAdvisoryLocks(tx, [`assignment:${assignmentId}`]);
+          await acquireCanonicalAdvisoryLocks(tx, [assignmentLockKey(assignmentId)]);
 
           const existing = await tx.serviceAssignment.findUnique({
             where: { id: assignmentId },
@@ -255,8 +258,8 @@ export class ServiceAssignmentsService {
 
           const specialistId = existing.specialistId ?? ownerSpecialistId;
           await acquireCanonicalAdvisoryLocks(tx, [
-            `child:${existing.childId}`,
-            `specialist:${specialistId}`,
+            childLockKey(existing.childId),
+            specialistLockKey(specialistId),
           ]);
 
           await this.scheduling.requireActiveChildAndService(tx, existing.childId, existing.serviceId);

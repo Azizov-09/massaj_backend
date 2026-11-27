@@ -96,6 +96,14 @@ export function appointmentLockKey(appointmentId: string): string {
   return `3_appointment:${appointmentId}`;
 }
 
+export function childLockKey(childId: string): string {
+  return `4_child:${childId}`;
+}
+
+export function specialistLockKey(specialistId: string): string {
+  return `5_specialist:${specialistId}`;
+}
+
 /**
  * Acquires PostgreSQL transaction-scoped advisory locks in deterministic sorted
  * codepoint order so concurrent requests touching overlapping actors never deadlock.
