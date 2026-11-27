@@ -498,6 +498,108 @@ export async function auditParentWalletReconciliation(
   };
 }
 
+export interface DataIntegrityCheckResult {
+  check: string;
+  description: string;
+  status: 'PASS' | 'ISSUES_FOUND' | 'CHECK_FAILED';
+  total: number;
+  sampleIds: string[];
+  sampleLimit: number;
+  error?: string;
+}
+
+export interface ReadOnlyDataIntegrityReport {
+  generatedAt: string;
+  mode: 'READ_ONLY';
+  checks: number;
+  failedChecks: number;
+  results: DataIntegrityCheckResult[];
+}
+
+export async function runReadOnlyDataIntegrityAudit(
+  prisma: PrismaClient,
+): Promise<ReadOnlyDataIntegrityReport> {
+  const clinicalColumns = await prisma.$queryRaw<Array<{ tableName: string; columnName: string }>>(Prisma.sql`
+    SELECT table_name AS "tableName", column_name AS "columnName"
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND ((table_name = 'Assessment' AND column_name = 'assessedAt')
+        OR (table_name = 'ProgressEntry' AND column_name = 'occurredAt'))`);
+  const goalState = await prisma.$queryRaw<Array<{ exists: boolean }>>(Prisma.sql`
+    SELECT to_regclass('"Goal"') IS NOT NULL AS "exists"`);
+  const goalTableExists = goalState[0]?.exists === true;
+  const hasAssessedAt = clinicalColumns.some(
+    (column) => column.tableName === 'Assessment' && column.columnName === 'assessedAt',
+  );
+  const hasOccurredAt = clinicalColumns.some(
+    (column) => column.tableName === 'ProgressEntry' && column.columnName === 'occurredAt',
+  );
+  const legacyFutureClinicalQuery = Prisma.sql`
+    SELECT issue.identifier, COUNT(*) OVER()::int AS total
+    FROM (
+      SELECT ('assessment:' || "id"::text) AS identifier FROM "Assessment" WHERE "createdAt" > NOW()
+      UNION ALL
+      SELECT ('progress:' || "id"::text) AS identifier FROM "ProgressEntry" WHERE "createdAt" > NOW()
+    ) issue
+    ORDER BY issue.identifier LIMIT 100`;
+  const effectiveChecks = DATA_INTEGRITY_CHECKS.map((check) => {
+    if (check.name === 'futureClinicalRecords' && (!hasAssessedAt || !hasOccurredAt)) {
+      return { ...check, query: legacyFutureClinicalQuery };
+    }
+    if (check.name === 'goalsPendingArchive' && !goalTableExists) {
+      return {
+        ...check,
+        description: 'Retired Goal table is absent.',
+        query: Prisma.sql`SELECT NULL::text AS identifier, 0::int AS total WHERE FALSE`,
+      };
+    }
+    return check;
+  });
+  const results: DataIntegrityCheckResult[] = [{
+    check: 'clinicalTimestampMigrationState',
+    description: 'Required assessedAt and occurredAt database columns are deployed.',
+    status: hasAssessedAt && hasOccurredAt ? 'PASS' : 'ISSUES_FOUND',
+    total: Number(!hasAssessedAt) + Number(!hasOccurredAt),
+    sampleIds: [
+      ...(!hasAssessedAt ? ['Assessment.assessedAt'] : []),
+      ...(!hasOccurredAt ? ['ProgressEntry.occurredAt'] : []),
+    ],
+    sampleLimit: 2,
+  }];
+  for (const check of effectiveChecks) {
+    try {
+      const rows = await prisma.$queryRaw<DiagnosticRow[]>(check.query);
+      results.push({
+        check: check.name,
+        description: check.description,
+        status: rows.length > 0 ? 'ISSUES_FOUND' : 'PASS',
+        total: rows[0]?.total ?? 0,
+        sampleIds: rows.map((row) => row.identifier),
+        sampleLimit: 100,
+      });
+    } catch (error) {
+      results.push({
+        check: check.name,
+        description: check.description,
+        status: 'CHECK_FAILED',
+        total: 0,
+        sampleIds: [],
+        sampleLimit: 100,
+        error: error instanceof Error ? error.message : 'Unknown query failure',
+      });
+    }
+  }
+
+  const failedChecks = results.filter((result) => result.status !== 'PASS').length;
+  return {
+    generatedAt: new Date().toISOString(),
+    mode: 'READ_ONLY',
+    checks: results.length,
+    failedChecks,
+    results,
+  };
+}
+
 async function main(): Promise<void> {
   if (process.env.NODE_ENV === 'production' && process.env.PRODUCTION_DIAGNOSTICS_APPROVED !== 'true') {
     throw new Error(
@@ -507,86 +609,9 @@ async function main(): Promise<void> {
 
   const prisma = new PrismaClient();
   try {
-    const clinicalColumns = await prisma.$queryRaw<Array<{ tableName: string; columnName: string }>>(Prisma.sql`
-      SELECT table_name AS "tableName", column_name AS "columnName"
-      FROM information_schema.columns
-      WHERE table_schema = current_schema()
-        AND ((table_name = 'Assessment' AND column_name = 'assessedAt')
-          OR (table_name = 'ProgressEntry' AND column_name = 'occurredAt'))`);
-    const goalState = await prisma.$queryRaw<Array<{ exists: boolean }>>(Prisma.sql`
-      SELECT to_regclass('"Goal"') IS NOT NULL AS "exists"`);
-    const goalTableExists = goalState[0]?.exists === true;
-    const hasAssessedAt = clinicalColumns.some(
-      (column) => column.tableName === 'Assessment' && column.columnName === 'assessedAt',
-    );
-    const hasOccurredAt = clinicalColumns.some(
-      (column) => column.tableName === 'ProgressEntry' && column.columnName === 'occurredAt',
-    );
-    const legacyFutureClinicalQuery = Prisma.sql`
-      SELECT issue.identifier, COUNT(*) OVER()::int AS total
-      FROM (
-        SELECT ('assessment:' || "id"::text) AS identifier FROM "Assessment" WHERE "createdAt" > NOW()
-        UNION ALL
-        SELECT ('progress:' || "id"::text) AS identifier FROM "ProgressEntry" WHERE "createdAt" > NOW()
-      ) issue
-      ORDER BY issue.identifier LIMIT 100`;
-    const effectiveChecks = DATA_INTEGRITY_CHECKS.map((check) => {
-      if (check.name === 'futureClinicalRecords' && (!hasAssessedAt || !hasOccurredAt)) {
-        return { ...check, query: legacyFutureClinicalQuery };
-      }
-      if (check.name === 'goalsPendingArchive' && !goalTableExists) {
-        return {
-          ...check,
-          description: 'Retired Goal table is absent.',
-          query: Prisma.sql`SELECT NULL::text AS identifier, 0::int AS total WHERE FALSE`,
-        };
-      }
-      return check;
-    });
-    const results: Array<Record<string, unknown> & { status: string; total: number }> = [{
-      check: 'clinicalTimestampMigrationState',
-      description: 'Required assessedAt and occurredAt database columns are deployed.',
-      status: hasAssessedAt && hasOccurredAt ? 'PASS' : 'ISSUES_FOUND',
-      total: Number(!hasAssessedAt) + Number(!hasOccurredAt),
-      sampleIds: [
-        ...(!hasAssessedAt ? ['Assessment.assessedAt'] : []),
-        ...(!hasOccurredAt ? ['ProgressEntry.occurredAt'] : []),
-      ],
-      sampleLimit: 2,
-    }];
-    for (const check of effectiveChecks) {
-      try {
-        const rows = await prisma.$queryRaw<DiagnosticRow[]>(check.query);
-        results.push({
-          check: check.name,
-          description: check.description,
-          status: rows.length > 0 ? 'ISSUES_FOUND' : 'PASS',
-          total: rows[0]?.total ?? 0,
-          sampleIds: rows.map((row) => row.identifier),
-          sampleLimit: 100,
-        });
-      } catch (error) {
-        results.push({
-          check: check.name,
-          description: check.description,
-          status: 'CHECK_FAILED',
-          total: 0,
-          sampleIds: [],
-          sampleLimit: 100,
-          error: error instanceof Error ? error.message : 'Unknown query failure',
-        });
-      }
-    }
-
-    const failedChecks = results.filter((result) => result.status !== 'PASS').length;
-    process.stdout.write(`${JSON.stringify({
-      generatedAt: new Date().toISOString(),
-      mode: 'READ_ONLY',
-      checks: results.length,
-      failedChecks,
-      results,
-    }, null, 2)}\n`);
-    if (failedChecks > 0) process.exitCode = 2;
+    const report = await runReadOnlyDataIntegrityAudit(prisma);
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    if (report.failedChecks > 0) process.exitCode = 2;
   } finally {
     await prisma.$disconnect();
   }
