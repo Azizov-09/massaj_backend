@@ -87,6 +87,41 @@ describe('AdminsService (Session Revocation & Realtime Disconnect)', () => {
     expect(realtime.disconnectUser).not.toHaveBeenCalled();
   });
 
+  it('bumps tokenVersion, revokes sessions, and disconnects realtime sockets when admin phone changes', async () => {
+    prisma.user.findFirst.mockResolvedValue({
+      id: 'admin-2',
+      fullName: 'Admin Two',
+      phone: '+998901000002',
+      role: Role.ADMIN,
+      status: UserStatus.ACTIVE,
+      admin: { id: 'adm-row-2' },
+    });
+    prisma.user.update.mockResolvedValue({
+      id: 'admin-2',
+      fullName: 'Admin Two',
+      phone: '+998909998877',
+      role: Role.ADMIN,
+      status: UserStatus.ACTIVE,
+      updatedAt: new Date(),
+    });
+
+    await service.update('admin-2', { phone: '90 999 88 77' }, 'super-1');
+
+    expect(prisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          phone: '+998909998877',
+          tokenVersion: { increment: 1 },
+        }),
+      }),
+    );
+    expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'admin-2', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('admin-2');
+  });
+
   it('disconnects realtime sockets when deactivating, archiving, activating, or restoring an admin', async () => {
     prisma.user.findFirst.mockResolvedValue({
       id: 'admin-2',

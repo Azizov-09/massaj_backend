@@ -77,4 +77,17 @@ describe('HealthController Liveness & Optional-Redis Readiness', () => {
     });
     await expect(badMigrations.controller.ready()).rejects.toThrow(ServiceUnavailableException);
   });
+
+  it('DatabaseHealthService detects unapplied pending migrations on disk vs _prisma_migrations', async () => {
+    const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        { migrationName: '20260101000000_first_only', finishedAt: new Date(), rolledBackAt: null },
+      ]),
+    };
+    const health = new DatabaseHealthService(prisma as never);
+    const status = await health.getMigrationStatus();
+    expect(status.appliedCount).toBe(1);
+    expect(status.pendingCount).toBeGreaterThan(0);
+    expect(status.healthy).toBe(false);
+  });
 });

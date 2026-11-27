@@ -1,5 +1,9 @@
+import { ValidationPipe } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { ChildrenService } from './children.service';
+import { CreateChildDto } from './dto/children.dto';
+import { CreateServiceDto } from '../services/dto/service.dto';
+import { CreateParentDto } from '../profiles/dto/profiles.dto';
 import { PrismaService } from '../../database/prisma.service';
 import { AccessService } from '../../common/services/access.service';
 import { RequestUser } from '../../common/types/request-user.type';
@@ -122,6 +126,64 @@ describe('ChildrenService Unit Tests', () => {
       const res = await service.get('c1', user);
       expect(mockAccess.assertChildAccess).toHaveBeenCalledWith(user, 'c1');
       expect(res).toEqual({ id: 'c1', firstName: 'Ali' });
+    });
+  });
+
+  describe('DTO normalization for B1/B2/B3 optional fields and single-word names', () => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      transformOptions: { enableImplicitConversion: false },
+    });
+
+    it('accepts single-word child names and normalizes empty address/notes to null', async () => {
+      const dto = await pipe.transform(
+        {
+          firstName: '  Ali ',
+          lastName: '',
+          birthDate: '2022-05-01',
+          gender: 'MALE',
+          address: '',
+          notes: '   ',
+        },
+        { type: 'body', metatype: CreateChildDto },
+      );
+      expect(dto).toMatchObject({
+        firstName: 'Ali',
+        lastName: '',
+        address: null,
+        notes: null,
+      });
+
+      mockPrisma.child.create.mockResolvedValue({ id: 'child-single', ...dto });
+      await service.create({ firstName: 'Ali', birthDate: '2022-05-01', gender: 'MALE' }, 'actor-1');
+      expect(mockPrisma.child.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ firstName: 'Ali', lastName: '' }),
+        }),
+      );
+    });
+
+    it('normalizes empty CreateServiceDto.description and accepts CreateParentDto.notes', async () => {
+      const serviceDto = await pipe.transform(
+        { name: 'Bolalar massaji', description: '', durationMinutes: 30, price: 100000 },
+        { type: 'body', metatype: CreateServiceDto },
+      );
+      expect(serviceDto.description).toBeNull();
+
+      const parentDto = await pipe.transform(
+        {
+          fullName: 'Malika Aliyeva',
+          phone: '+998901234567',
+          password: 'StrongPassword123',
+          address: '',
+          notes: 'Allergiya yoq',
+        },
+        { type: 'body', metatype: CreateParentDto },
+      );
+      expect(parentDto.address).toBeNull();
+      expect(parentDto.notes).toBe('Allergiya yoq');
     });
   });
 });

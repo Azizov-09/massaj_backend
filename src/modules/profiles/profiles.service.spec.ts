@@ -227,4 +227,44 @@ describe('ProfilesService (AUD-08 Presenter & Owner-Specialist Link)', () => {
     await service.restoreSpecialist('spec-1', 'actor-1');
     expect(realtime.disconnectUser).toHaveBeenCalledWith('spec-auth-1');
   });
+
+  it('revokes sessions and bumps tokenVersion when updateParent or updateSpecialist changes phone', async () => {
+    prisma.parent.findUnique.mockResolvedValue({
+      userId: 'parent-auth-1',
+      user: { phone: '+998903000001' },
+    });
+    prisma.parent.update.mockResolvedValue({
+      id: 'parent-1',
+      address: 'Tashkent',
+      user: { id: 'parent-auth-1', fullName: 'Malika', phone: '+998903000099', status: UserStatus.ACTIVE },
+    });
+
+    const parentRes = await service.updateParent(
+      'parent-1',
+      { phone: '90 300 00 99', notes: 'Muhim izoh' },
+      'actor-1',
+    );
+    expect(parentRes.notes).toBe('Muhim izoh');
+    expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'parent-auth-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('parent-auth-1');
+
+    jest.clearAllMocks();
+    prisma.specialist.findUnique.mockResolvedValue({
+      userId: 'spec-auth-1',
+      user: { phone: '+998902000001' },
+    });
+    prisma.specialist.update.mockResolvedValue({
+      id: 'spec-1',
+      user: { id: 'spec-auth-1', fullName: 'Dr. Ali', phone: '+998902000088', status: UserStatus.ACTIVE },
+    });
+    await service.updateSpecialist('spec-1', { phone: '+998902000088' }, 'actor-1');
+    expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'spec-auth-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(realtime.disconnectUser).toHaveBeenCalledWith('spec-auth-1');
+  });
 });

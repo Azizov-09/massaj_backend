@@ -52,6 +52,11 @@ import { PortalsService } from '../src/modules/portals/portals.service';
 import { ReportingQueryService } from '../src/modules/reporting/reporting-query.service';
 import { ServiceAssignmentsController } from '../src/modules/service-assignments/service-assignments.controller';
 import { ServiceAssignmentsService } from '../src/modules/service-assignments/service-assignments.service';
+import { DatabaseHealthService } from '../src/database/database-health.service';
+import { ProfilesService } from '../src/modules/profiles/profiles.service';
+import { AuthRepository } from '../src/modules/auth/auth.repository';
+import { AuthService } from '../src/modules/auth/auth.service';
+import * as argon2 from 'argon2';
 
 interface TableCountsSnapshot {
   User: number;
@@ -2280,5 +2285,85 @@ describe('P9a.1 Non-Destructive Real PostgreSQL 18 Financial Verification (E1-E2
     for (const payId of cleanPaymentIds) {
       expect(excessRefundIds.has(payId)).toBe(false);
     }
+  });
+
+  // ─────────────────────────────────────────────────────────────────
+  // E21: Real PG verification of health migration check, parent notes persistence, and all-session revocation on phone change
+  // ─────────────────────────────────────────────────────────────────
+  it('E21: verifies DB migration parity in health check, parent notes persistence, and all-session revocation on phone update', async () => {
+    const healthService = new DatabaseHealthService(prismaA);
+    const health = await healthService.getMigrationStatus();
+    expect(health.healthy).toBe(true);
+    expect(health.pendingCount).toBe(0);
+    expect(health.unfinishedCount).toBe(0);
+    expect(health.appliedCount).toBeGreaterThanOrEqual(16);
+
+    const cfgService = app.get<ConfigService<AppConfiguration>>(ConfigService);
+    const profiles = new ProfilesService(prismaA);
+    const authRepo = new AuthRepository(prismaA);
+    const authSvc = new AuthService(authRepo, prismaA, jwt, cfgService);
+
+    const digits = `${Math.floor(1000000 + Math.random() * 8999999)}`;
+    const actorUser = await prismaA.user.create({
+      data: {
+        fullName: `P9a1 ${runId} E21 Owner`,
+        phone: `+99891${digits}`,
+        passwordHash: await argon2.hash('StrongPass123!'),
+        role: Role.SUPER_ADMIN,
+        status: UserStatus.ACTIVE,
+      },
+    });
+    const sessionA = await prismaA.userSession.create({
+      data: {
+        userId: actorUser.id,
+        refreshTokenHash: `hashA-${randomUUID()}`,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      },
+    });
+    const sessionB = await prismaA.userSession.create({
+      data: {
+        userId: actorUser.id,
+        refreshTokenHash: `hashB-${randomUUID()}`,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      },
+    });
+    expect(sessionA.id).toBeDefined();
+    expect(sessionB.id).toBeDefined();
+
+    const parentPhone = `+99893${Math.floor(1000000 + Math.random() * 8999999)}`;
+    const createdParent = await profiles.createParent(
+      {
+        fullName: `P9a1 ${runId} E21 Parent`,
+        phone: parentPhone,
+        password: 'StrongPassword123!',
+        address: 'Toshkent',
+        notes: 'Ertalabgi muolaja',
+      },
+      actorUser.id,
+    );
+    expect(createdParent.notes).toBe('Ertalabgi muolaja');
+    cleanParentIds.push(createdParent.id);
+
+    const listedParents = await profiles.listParents(1, 50);
+    const fetchedParent = listedParents.items.find((p) => p.id === createdParent.id);
+    expect(fetchedParent?.notes).toBe('Ertalabgi muolaja');
+
+    await profiles.updateParent(createdParent.id, { notes: null }, actorUser.id);
+    const clearedParent = await profiles.getParent(createdParent.id);
+    expect(clearedParent.notes).toBeNull();
+
+    const newOwnerPhone = `+99894${Math.floor(1000000 + Math.random() * 8999999)}`;
+    const updatedOwner = await authSvc.updateMe(actorUser.id, {
+      phone: newOwnerPhone,
+      currentPassword: 'StrongPass123!',
+    });
+    expect(updatedOwner.phone).toBe(newOwnerPhone);
+
+    const refreshedOwner = await prismaA.user.findUnique({ where: { id: actorUser.id } });
+    expect(refreshedOwner?.tokenVersion).toBe(1);
+    const activeSessionsAfter = await prismaA.userSession.count({
+      where: { userId: actorUser.id, revokedAt: null },
+    });
+    expect(activeSessionsAfter).toBe(0);
   });
 });

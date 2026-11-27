@@ -210,6 +210,17 @@ describe('AuthService refresh rotation, atomic lockouts & PATCH /auth/me (AUD-10
 
     const result = await service.login('901000001', 'StrongPass123!');
     expect(result.tokens.accessToken).toBe('access-jwt');
+    expect(result.user).toEqual({
+      id: 'owner-user-1',
+      authUserId: 'owner-user-1',
+      fullName: 'Owner Doctor',
+      phone: '+998901000001',
+      role: Role.SUPER_ADMIN,
+      status: UserStatus.ACTIVE,
+      specialistId: 'spec-1',
+      parentId: null,
+      specialistLinkCode: null,
+    });
     expect(result.user).not.toHaveProperty('passwordHash');
     expect(result.user).not.toHaveProperty('tokenVersion');
     expect(result.user).not.toHaveProperty('refreshTokenHash');
@@ -239,6 +250,36 @@ describe('AuthService refresh rotation, atomic lockouts & PATCH /auth/me (AUD-10
     expect(result.user.specialistLinkCode).toBe('OWNER_SPECIALIST_LINK_REQUIRED');
   });
 
+  it('allows PARENT to retrieve own canonical profile via getMe', async () => {
+    repository.findUserById.mockResolvedValue({
+      id: 'parent-user-1',
+      fullName: 'Malika Aliyeva',
+      phone: '+998903000001',
+      passwordHash: '$argon2id$hidden',
+      role: Role.PARENT,
+      status: UserStatus.ACTIVE,
+      tokenVersion: 1,
+      specialist: null,
+      parent: { id: 'parent-profile-1' },
+    });
+
+    const profile = await service.getMe('parent-user-1');
+
+    expect(profile).toEqual({
+      id: 'parent-user-1',
+      authUserId: 'parent-user-1',
+      fullName: 'Malika Aliyeva',
+      phone: '+998903000001',
+      role: Role.PARENT,
+      status: UserStatus.ACTIVE,
+      specialistId: null,
+      parentId: 'parent-profile-1',
+      specialistLinkCode: null,
+    });
+    expect(profile).not.toHaveProperty('passwordHash');
+    expect(profile).not.toHaveProperty('tokenVersion');
+  });
+
   it('allows fullName-only self-profile update without currentPassword and without bumping tokenVersion', async () => {
     const existingParent = {
       id: 'parent-user-1',
@@ -253,7 +294,7 @@ describe('AuthService refresh rotation, atomic lockouts & PATCH /auth/me (AUD-10
     repository.findUserById.mockResolvedValue(existingParent);
     prisma.user.update.mockResolvedValue({ ...existingParent, fullName: 'New Name' });
 
-    const updated = await service.updateMe('parent-user-1', { fullName: '  New Name  ' }, 'sess-1');
+    const updated = await service.updateMe('parent-user-1', { fullName: '  New Name  ' });
     expect(updated.fullName).toBe('New Name');
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -277,11 +318,11 @@ describe('AuthService refresh rotation, atomic lockouts & PATCH /auth/me (AUD-10
     };
     repository.findUserById.mockResolvedValue(existingUser);
 
-    await expect(service.updateMe('spec-user-1', { phone: '90 300 00 99' }, 'sess-current')).rejects.toThrow(
+    await expect(service.updateMe('spec-user-1', { phone: '90 300 00 99' })).rejects.toThrow(
       BadRequestException,
     );
     await expect(
-      service.updateMe('spec-user-1', { phone: '90 300 00 99', currentPassword: 'WrongPassword!' }, 'sess-current'),
+      service.updateMe('spec-user-1', { phone: '90 300 00 99', currentPassword: 'WrongPassword!' }),
     ).rejects.toThrow(UnauthorizedException);
     expect(prisma.user.update).not.toHaveBeenCalled();
 
@@ -289,7 +330,6 @@ describe('AuthService refresh rotation, atomic lockouts & PATCH /auth/me (AUD-10
     const result = await service.updateMe(
       'spec-user-1',
       { fullName: 'New Name', phone: '90 300 00 99', currentPassword: 'StrongPass123!' },
-      'sess-current',
     );
     expect(result.phone).toBe('+998903000099');
     expect(prisma.user.update).toHaveBeenCalledWith(
@@ -302,7 +342,7 @@ describe('AuthService refresh rotation, atomic lockouts & PATCH /auth/me (AUD-10
       }),
     );
     expect(prisma.userSession.updateMany).toHaveBeenCalledWith({
-      where: { userId: 'spec-user-1', revokedAt: null, id: { not: 'sess-current' } },
+      where: { userId: 'spec-user-1', revokedAt: null },
       data: { revokedAt: expect.any(Date) },
     });
     expect(realtime.disconnectUser).toHaveBeenCalledWith('spec-user-1');

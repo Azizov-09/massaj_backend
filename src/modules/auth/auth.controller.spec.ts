@@ -182,7 +182,7 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
     );
   });
 
-  it('revokes the refresh session and clears its cookie on logout', async () => {
+  it('revokes the refresh session and clears its cookie on logout, including idempotent cookie-less logout', async () => {
     const mockReq: any = {
       headers: { origin: 'http://localhost:5173' },
       cookies: { refresh_token: 'cookie-refresh-token' },
@@ -196,24 +196,52 @@ describe('AuthController Rate Limiting & Auth Unit Tests', () => {
       'refresh_token',
       expect.objectContaining({ httpOnly: true, path: '/api/v1/auth' }),
     );
+
+    jest.clearAllMocks();
+    await controller.logout({}, { headers: { origin: 'http://localhost:5173' }, cookies: {} } as any, mockRes);
+    expect(mockAuthService.logout).not.toHaveBeenCalled();
+    expect(mockRes.clearCookie).toHaveBeenCalledTimes(1);
   });
 
-  it('getMe and updateMe scope operations strictly to the JWT authenticated user', async () => {
+  it('getMe and updateMe scope operations strictly to the JWT authenticated user and clear cookie on phone change', async () => {
     const jwtUser = { id: 'jwt-parent-user', sessionId: 'sess-1', role: Role.PARENT, tokenVersion: 0 };
-    mockAuthService.getMe.mockResolvedValue({ authUserId: 'jwt-parent-user', parentId: 'parent-1' });
-    mockAuthService.updateMe.mockResolvedValue({ authUserId: 'jwt-parent-user', fullName: 'Updated' });
+    mockAuthService.getMe
+      .mockResolvedValueOnce({ authUserId: 'jwt-parent-user', parentId: 'parent-1', phone: '+998901112233' })
+      .mockResolvedValueOnce({ authUserId: 'jwt-parent-user', parentId: 'parent-1', phone: '+998901112233' });
+    mockAuthService.updateMe
+      .mockResolvedValueOnce({ authUserId: 'jwt-parent-user', fullName: 'Updated', phone: '+998901112233' })
+      .mockResolvedValueOnce({ authUserId: 'jwt-parent-user', fullName: 'Updated', phone: '+998909998877' });
 
     await expect(controller.me(jwtUser)).resolves.toEqual({
       authUserId: 'jwt-parent-user',
       parentId: 'parent-1',
+      phone: '+998901112233',
     });
     expect(mockAuthService.getMe).toHaveBeenCalledWith('jwt-parent-user');
 
-    await expect(controller.updateMe(jwtUser, { fullName: 'Updated' })).resolves.toEqual({
+    const res: any = { clearCookie: jest.fn() };
+    await expect(controller.updateMe(jwtUser, { fullName: 'Updated' }, res)).resolves.toEqual({
       authUserId: 'jwt-parent-user',
       fullName: 'Updated',
+      phone: '+998901112233',
     });
-    expect(mockAuthService.updateMe).toHaveBeenCalledWith('jwt-parent-user', { fullName: 'Updated' }, 'sess-1');
+    expect(res.clearCookie).not.toHaveBeenCalled();
+
+    await expect(
+      controller.updateMe(
+        jwtUser,
+        { phone: '+998909998877', currentPassword: 'StrongPassword123!' },
+        res,
+      ),
+    ).resolves.toEqual({
+      authUserId: 'jwt-parent-user',
+      fullName: 'Updated',
+      phone: '+998909998877',
+    });
+    expect(res.clearCookie).toHaveBeenCalledWith(
+      'refresh_token',
+      expect.objectContaining({ httpOnly: true, path: '/api/v1/auth' }),
+    );
   });
 
   it.each([

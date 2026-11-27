@@ -531,8 +531,18 @@ All account status/archive transitions are server-authorized and audited. Securi
 | `ProgressEntry` read DTO | `recordedBy: { id, fullName, role } \| null` | `recordedBy: string \| null`, `authorUserId: string \| null`, `author: { id, fullName, role } \| null` |
 | `Notification` DTO & `GET /notifications` | `type: UPPERCASE`, `{ items, meta }` | `type: lowercase` (`'system'` legacy `ANNOUNCEMENT` uchun), `isRead: boolean`, `relatedEntity: { type, id } \| null`, top-level `unreadCount` + `PATCH /notifications/:id/unread` |
 | `ActivityLog` DTO | Ba'zi fallback `'Sistema'` / `'ADMIN'` | `actorId`, `actorName`, `actorRole` (`null` tizim loglarida `userId = null` bo'lganda) |
-| `PATCH /auth/me` (P7) | Parolsiz telefon o'zgartirish | Telefon raqami o'zgarsa `currentPassword` majburiy, `tokenVersion` oshadi va boshqa sessiyalar yopiladi; faqat `fullName` uchun parol shart emas |
+| `PATCH /auth/me` (P7 + Final) | Parolsiz telefon o'zgartirish | Telefon raqami o'zgarsa `currentPassword` majburiy, `tokenVersion` oshadi, **BARCHA** aktiv sessiyalar yopiladi va `refresh_token` cookie tozalanadi (foydalanuvchi qayta login qiladi); faqat `fullName` uchun parol shart emas |
 | `GET /documents/:id` & `/children/:childId/documents` (P7) | Ochiq `fileKey` qaytardi | Private `fileKey` olib tashlangan (`hasFile: true`, `storageProtected: true`) |
-| Cookie-auth mutatsiyalar (`POST /auth/refresh`, `/logout`) | `Origin` tekshiriladi; ba'zi non-browser mijozlarda `Origin` bo'lmasligi mumkin | Browserda `Origin` (yoki `Referer`) `FRONTEND_URL`/`FRONTEND_ORIGINS` allowlistga mos bo'lishi shart; `no-origin` faqat non-browser API mijozlar uchun ruxsat (CORS + `HttpOnly` + `SameSite` bilan himoyalangan) |
+| Cookie-auth mutatsiyalar (`POST /auth/refresh`, `/logout`) | `Origin` tekshiriladi; ba'zi non-browser mijozlarda `Origin` bo'lmasligi mumkin | Browserda `Origin` (yoki `Referer`) `FRONTEND_URL`/`FRONTEND_ORIGINS` allowlistga mos bo'lishi shart; bo'sh `Origin: ""` qat'iy rad etiladi; `POST /auth/logout` `@Public()` bo'lib muddati tugagan access token bilan ham cookie/sessiyani idempotent yopadi |
+
+---
+
+## 24. Production Security & Release Blockers (`SEC-002`, `.env`, Migrations)
+
+- **HTTPS API Proxy Blocker (`SEC-002`)**: `MASSAJ-FRONTEND/vercel.json` hanuz `/api/:path*` so'rovlarini ochiq `http://104.248.29.65/api/:path*` manziliga yo'naltiradi. Hozircha tasdiqlangan HTTPS backend URL yo'qligi sababli **production release BLOCKED**. Deploydan oldin backend uchun TLS/HTTPS domen (`https://api.<domain>/api/:path*`) sozlanishi va `vercel.json` faqat tasdiqlangan HTTPS backendga ulanishi shart.
+- **Tracked Frontend `.env` (`SEC-002`)**: `MASSAJ-FRONTEND/.env` `git rm --cached .env` bilan git indeksidan olib tashlandi va `.gitignore` ga `!.env.example` qo'shildi. Lokal `.env` ichida sirli parol/kalit yo'q (`VITE_API_URL`, `BACKEND_URL`), biroq tarixda qolgan qiymatlar/konfiglar uchun deploy muhitidagi barcha sirli kalitlar (backend `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, DB/Redis parollari, SMS API kalitlari) production oldidan majburiy **rotatsiya** qilinishi tavsiya etiladi.
+- **Health Migration Parity (`DEV-001`)**: `GET /health` diskdagi `prisma/migrations` papkalarini `_prisma_migrations` jadvalidagi `finished_at IS NOT NULL` qatorlar bilan solishtiradi; kutilayotgan migratsiya qolsa (`pendingCount > 0`) `healthy: false` qaytaradi.
+- **Legacy Integration Tests**: `test/*.integration-spec.ts` (47 ta test) `deleteMany` ishlatgani uchun ushbu no-destructive bosqichda **BLOCKED** qoldirildi; moliyaviy/DB tasdiqlash non-destructive `scripts/run-p9a1-pg-verify.ts` orqali bajariladi.
+
 
 

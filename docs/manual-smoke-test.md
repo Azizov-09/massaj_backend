@@ -27,7 +27,7 @@
 ### 1.2 Profil va Telefon yangilash (`PATCH /auth/me`)
 - [ ] `/dashboard/super-admin/settings?tab=profile` sahifasiga o'tiladi.
 - [ ] Faqat `To'liq ism` o'zgartirilganda parol so'ralmaydi va saqlanadi (`PATCH /auth/me`).
-- [ ] `Telefon raqam` o'zgartirilganda *"Telefonni tasdiqlash uchun joriy parol"* maydoni chiqadi; noto'g'ri parol `401`, to'g'ri parol bilan telefon yangilanib boshqa sessiyalar yopiladi.
+- [ ] `Telefon raqam` o'zgartirilganda *"Telefonni tasdiqlash uchun joriy parol"* maydoni va barcha sessiyalar yopilishi haqida ogohlantirish chiqadi; noto'g'ri parol `401`, to'g'ri parol bilan telefon yangilanib BARCHA aktiv sessiyalar + `refresh_token` cookie yopiladi va foydalanuvchi `/login` ga yo'naltiriladi.
 
 ### 1.3 Dashboard KPI (`GET /analytics/dashboard`)
 - [ ] `/dashboard/super-admin` sahifasida 5 ta alohida karta ko'rinadi:
