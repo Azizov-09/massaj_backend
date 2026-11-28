@@ -1569,6 +1569,8 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
 
     const postAudit = await auditParentWalletReconciliation(prisma);
     expect(postAudit.mismatches.filter((m) => m.parentId === ids.parentLegacy)).toEqual([]);
+    // Existing synthetic anomalies may remain; this operation must introduce none anywhere.
+    expect(postAudit.mismatches).toEqual(preAudit.mismatches);
   });
 
   it('T18: returns 503 SERIALIZATION_RETRY_EXHAUSTED with X-Request-Id when max 3 Serializable attempts fail', async () => {

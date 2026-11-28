@@ -75,6 +75,11 @@
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.39.0"
   },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.1"
+    }
+  },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
   }

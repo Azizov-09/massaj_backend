@@ -12,11 +12,32 @@ Before stopping traffic or applying any migration on a target environment:
 
 1. Take a compressed custom-format PostgreSQL snapshot plus checksum:
    ```bash
+   BACKUP_FILE="massaj_pre_deploy_$(date +%Y%m%d_%H%M%S).dump"
    pg_dump --format=custom --no-owner --no-privileges \
-     --file="massaj_pre_deploy_$(date +%Y%m%d_%H%M%S).dump" \
-     "$DATABASE_URL"
+     --file="$BACKUP_FILE" "$DATABASE_URL"
+   sha256sum "$BACKUP_FILE" > "$BACKUP_FILE.sha256"
+   pg_restore --list "$BACKUP_FILE" > "$BACKUP_FILE.manifest"
    ```
 2. Record pre-deploy row counts and ledger checks using read-only SQL from [`docs/migration-and-reconciliation.md`](./migration-and-reconciliation.md) and store the snapshot off-host before opening the maintenance window.
+
+### Restore rehearsal (separate approval and empty recovery database required)
+
+These are future operator instructions, not actions authorized or executed by final acceptance.
+Verify the recovery host/user/database independently; `RESTORE_VERIFY_URL` must identify a dedicated,
+newly provisioned empty recovery database, never the source, production, staging or development database.
+Do not print connection strings or pass passwords in shell arguments/history.
+
+```bash
+sha256sum --check "$BACKUP_FILE.sha256"
+pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+  --dbname="$RESTORE_VERIFY_URL" "$BACKUP_FILE"
+```
+
+Record restore duration and compare migration checksums/counts, clinical/financial row counts,
+per-parent ledger net, wallet net and payment/charge/refund/reversal totals against the snapshot.
+Run the read-only integrity audit on the restored copy; distinguish existing anomalies from new ones.
+A dump listing alone is not a successful restore rehearsal. No reset, `--clean`, backfill apply or
+destructive cleanup is part of this check. Keep the encrypted backup, checksum and rehearsal evidence private.
 
 ---
 
@@ -24,6 +45,8 @@ Before stopping traffic or applying any migration on a target environment:
 
 - Put reverse proxy / Vercel frontend into a brief write-free maintenance window (stop background workers, BullMQ outbox dispatchers, and HTTP writers against the target database).
 - Confirm zero active client writes before running migrations or reconciliation scripts.
+- Take the final release backup and baseline totals after writers have drained. An earlier backup while
+  writes were active is a rehearsal snapshot, not a lossless rollback point.
 - Wait for any in-flight HTTP requests to drain before running `prisma migrate deploy`.
 
 ---
@@ -147,7 +170,7 @@ Enforced at startup by Joi validation (`NODE_ENV=production` fails fast if viola
 | `OUTBOX_ENABLED`, `SOCKET_ENABLED` | `true`/`false` (both require `REDIS_URL`) | Disabled automatically if `REDIS_URL` is blank |
 | `THROTTLE_TTL`, `THROTTLE_LIMIT` | `60000`, `100` (defaults) | Global rate limiter |
 | `LOGIN_THROTTLE_TTL`, `LOGIN_THROTTLE_LIMIT` | `60000`, `5` (defaults) | Strict brute-force limit on `/auth/login` |
-| `SMS_ENABLED` | `false` or `true` (+ `SMS_PROVIDER`, `SMS_API_URL`, `SMS_API_KEY`, `SMS_SENDER`) | Never commit secrets |
+| `SMS_ENABLED` | `false` for first release | In-app notifications remain enabled; do not configure a live provider |
 | `SUPER_ADMIN_PHONE`, `SUPER_ADMIN_PASSWORD`, `SUPER_ADMIN_FULL_NAME` | All required in prod (`PASSWORD` min `12` chars) | Single owner bootstrap (`super-admin.seed.ts`) |
 | `SWAGGER_ENABLED` | `false` | Keep disabled in production |
 | `AUTO_SEED` | `false` | Never auto-seed in production |
@@ -164,24 +187,34 @@ Configure cleanly in Vercel project environment variables before building (`npm 
   {"version":1,"atomicAttendanceBilling":true,"familyWallet":true,"currencyUnit":"UZS","assignments":"/children/{childId}/service-assignments","createAssignment":"/service-assignments","extendAssignment":"/service-assignments/{assignmentId}/extend","appointments":"/appointments","createAppointment":"/appointments","commitAttendance":"/appointments/{appointmentId}/attendance","topUp":"/payments/top-up","myTransactions":"/parent/my-transactions"}
   ```
 - **SECURITY RULE:** Never place database URLs, JWT secrets, API keys, or admin passwords in any `VITE_*` variable (`VITE_*` is bundled publicly into browser JavaScript).
+- `vite.config.ts` now rejects builds with missing/disabled/incomplete workflow configuration or an HTTP
+  API URL. Local Vite development keeps its loopback proxy. A relative API base does not prove HTTPS
+  upstream readiness: the committed Vercel gate intentionally returns 503 until the TLS release step.
 
 ---
 
 ## 9. TLS, Reverse Proxy & Vercel Upstream Hardening
 
-1. Provision a domain/subdomain pointing to VPS `104.248.29.65` (e.g., `api.massaj.uz`) and run:
+1. Obtain an explicitly approved backend domain, DNS and valid TLS certificate. No backend HTTPS URL
+   has been confirmed by final acceptance. After separate operational authorization, the operator can run:
    ```bash
-   sudo bash scripts/setup-ssl.sh api.massaj.uz admin@massaj.uz 3000 https://<your-vercel-domain>
+   sudo bash scripts/setup-ssl.sh <approved-api-domain> <operator-email> 3000 https://<approved-frontend-domain>
    ```
    - `scripts/setup-ssl.sh` installs Nginx + Certbot HTTPS termination, writes HSTS + proxy headers (`X-Forwarded-Proto`), and sets `COOKIE_SECURE=true` + `TRUST_PROXY=1` + `FRONTEND_URL` in `/root/massaj-backend/.env`.
 2. Update `MASSAJ-FRONTEND/vercel.json` before production go-live:
-   - Replace plain HTTP `http://104.248.29.65/api/:path*` rewrite with `https://<api-domain>/api/:path*` so the edge-to-origin hop is TLS-encrypted end-to-end.
+   - The HTTP upstream has been removed. The first `routes` rule returns 503 for `/api` and all its
+     descendants, for every method, before filesystem/SPA handling. It has no upstream destination.
+   - Only after verifying the real certificate, hostname and HTTPS health response, replace this gate
+     with the approved HTTPS proxy rule. Preserve asset serving and SPA fallback. Never restore an HTTP upstream.
    - Verify cookie/SameSite behavior: either serve frontend + `/api/v1/*` proxy on one HTTPS Vercel origin with `COOKIE_SAMESITE=lax`, or if calling cross-site `https://api.<domain>` directly with credentials, set `COOKIE_SAMESITE=none` + `COOKIE_SECURE=true` and add both frontend origins to `FRONTEND_ORIGINS`.
 
 ---
 
 ## 10. Redis, BullMQ Outbox Worker & Socket.IO Notes
 
+- First release: `SMS_ENABLED=false`, `REDIS_URL=` (empty), `OUTBOX_ENABLED=false`, `SOCKET_ENABLED=false`.
+  This profile was exercised by the existing Chromium run and the final ten-session PostgreSQL test;
+  financial writes and private in-app notification persistence work without Redis/SMS.
 - `InfrastructureModule.forRoot()` activates BullMQ (`outbox` queue) and Socket.IO (`RealtimeGateway`) **only** when `REDIS_URL` is non-empty.
 - When `REDIS_URL` is empty, the core REST API boots normally; `/api/v1/health/ready` reports `redis: { optional: true, enabled: false, connected: false, status: "disabled" }` and still returns HTTP `200`.
 - When `REDIS_URL` is configured:
@@ -217,3 +250,6 @@ Execute immediately after bringing backend + frontend online:
   1. Immediately disable external writes via maintenance page / upstream toggle.
   2. Restore from pre-deploy `pg_dump` **only** if a catastrophic data corruption occurred before any legitimate post-deploy financial writes were committed; otherwise keep the live DB intact.
   3. Ship an application hotfix or an **additive/corrective forward migration** (`npx prisma migrate deploy`) verified first against a staging snapshot, followed by `data-integrity.audit.ts`.
+
+Dependency security remains a separate release gate: see [release-security.md](./release-security.md).
+No production connection, migration, backfill apply, restore, push or deploy was performed during final acceptance.

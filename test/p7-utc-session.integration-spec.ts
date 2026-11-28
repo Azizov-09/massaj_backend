@@ -27,6 +27,7 @@ describe('P7 PostgreSQL Session TimeZone UTC vs Asia/Tashkent Parity (A.2)', () 
   let prismaTashkent: PrismaClient;
   let reportingUtc: ReportingQueryService;
   let reportingTashkent: ReportingQueryService;
+  let boundaryBaseline: Awaited<ReturnType<ReportingQueryService['getRevenueAnalytics']>>;
 
   const rand = String(Math.floor(1_000_000 + Math.random() * 8_999_999));
   const uniquePhone = (suffix: string) => `+9988${rand}${suffix.slice(-1)}`;
@@ -90,6 +91,9 @@ describe('P7 PostgreSQL Session TimeZone UTC vs Asia/Tashkent Parity (A.2)', () 
         data: { centerName: 'TZ Parity Center', timezone: 'Asia/Tashkent' },
       });
     }
+
+    // Preserve accumulated fixtures and still assert this run's exact financial effect.
+    boundaryBaseline = await reportingUtc.getRevenueAnalytics('today', '2024-06-15', '2024-06-15');
 
     await prismaUtc.user.create({
       data: {
@@ -474,12 +478,7 @@ describe('P7 PostgreSQL Session TimeZone UTC vs Asia/Tashkent Parity (A.2)', () 
       grossSessionChargesTotal: 200000,
       netPerformedServiceFees: 200000,
     });
-    // revBoundaryUtc is a global (non-parent-scoped) query; with accumulated test data
-    // across runs we can only assert it is a positive multiple of the expected increment.
-    // The parity assertion above (revBoundaryTashkent === revBoundaryUtc) is the real goal.
-    expect(revBoundaryUtc.cashReceipts).toBeGreaterThanOrEqual(400000);
-    expect(revBoundaryUtc.cashReceipts % 400000).toBe(0);
-    expect(revBoundaryUtc.netPerformedServiceFees).toBeGreaterThanOrEqual(200000);
-    expect(revBoundaryUtc.netPerformedServiceFees % 200000).toBe(0);
+    expect(revBoundaryUtc.cashReceipts - boundaryBaseline.cashReceipts).toBe(400000);
+    expect(revBoundaryUtc.netPerformedServiceFees - boundaryBaseline.netPerformedServiceFees).toBe(200000);
   });
 });

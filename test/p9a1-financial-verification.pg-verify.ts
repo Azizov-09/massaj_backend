@@ -106,6 +106,7 @@ interface ScenarioIds {
 interface HttpCommitResponse {
   appointment: {
     id: string;
+    startTime: string | null;
     status: AppointmentStatus;
     attendanceStatus: AttendanceStatus | null;
     actualArrivalTime: string | null;
@@ -745,6 +746,48 @@ describe('P9a.1 Non-Destructive Real PostgreSQL 18 Financial Verification (E1-E2
   // ─────────────────────────────────────────────────────────────────
   // E1: Normal billing cycle
   // ─────────────────────────────────────────────────────────────────
+  it('E22: completes ten untimed sessions on credit, stops at capacity, and top-ups settle debt before creating balance without Redis/SMS', async () => {
+    const s = await createSyntheticScenario({
+      tag: 'E22', servicePrice: 15_000, totalSessions: 10, initialWalletNet: null, startTime: null,
+    });
+    cleanParentIds.push(s.parent);
+    cleanAssignmentIds.push(s.assignment);
+    cleanAppointmentIds.push(...s.appointments);
+    expect(s.appointments).toHaveLength(10);
+    expect(await prismaB.transaction.count({ where: { parentId: s.parent } })).toBe(0);
+
+    for (const [index, appointmentId] of s.appointments.entries()) {
+      const response = await request(app.getHttpServer())
+        .post(`/api/v1/appointments/${appointmentId}/attendance`)
+        .set(authHeader(s.ownerToken))
+        .send({ status: 'PRESENT', expectedVersion: 0, idempotencyKey: `e22-${runId}-${index}` })
+        .expect(200);
+      const body = response.body as HttpCommitResponse;
+      expect(body.assignment.completedSessions).toBe(index + 1);
+      expect(body.parentAccount).toMatchObject({ balance: 0, debt: (index + 1) * 15_000 });
+      expect(body.appointment.startTime).toBeNull();
+      expect(body.appointment.actualArrivalTime).toBeTruthy();
+    }
+    expect(await expectWalletEqualsLedger(prismaB, s.parent)).toBe(-150_000n);
+    expect(await prismaB.transaction.count({ where: { parentId: s.parent, type: TransactionType.SESSION_CHARGE } })).toBe(10);
+    const completed = await prismaB.serviceAssignment.findUniqueOrThrow({ where: { id: s.assignment } });
+    expect(completed).toMatchObject({ totalSessions: 10, completedSessions: 10, status: 'COMPLETED' });
+    await request(app.getHttpServer()).post('/api/v1/appointments').set(authHeader(s.ownerToken))
+      .send({ childId: s.child, assignmentId: s.assignment, date: '2027-09-01', startTime: null, idempotencyKey: `e22-full-${runId}` })
+      .expect(409);
+    expect(await prismaB.appointment.count({ where: { assignmentId: s.assignment } })).toBe(10);
+
+    for (const [amount, balance, debt] of [[100_000, 0, 50_000], [70_000, 20_000, 0]]) {
+      const paid = await request(app.getHttpServer()).post('/api/v1/payments/top-up').set(authHeader(s.ownerToken))
+        .send({ parentId: s.parent, amount, method: 'CASH', idempotencyKey: `e22-pay-${runId}-${amount}` })
+        .expect(201);
+      expect(paid.body.parentAccount).toMatchObject({ balance, debt });
+    }
+    expect(await expectWalletEqualsLedger(prismaB, s.parent)).toBe(20_000n);
+    expect(await prismaB.notification.count({ where: { userId: s.parentUser } })).toBeGreaterThanOrEqual(10);
+    expect(await prismaB.outboxEvent.count({ where: { payload: { path: ['parentId'], equals: s.parent } } })).toBe(0);
+  });
+
   it('E1: UNMARKED->PRESENT->ABSENT->PRESENT on real PG produces 2 out charges, 1 reversal, 1 active, completedSessions=1, wallet==ledger', async () => {
     const s = await createSyntheticScenario({
       tag: 'E1',
