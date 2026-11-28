@@ -84,7 +84,7 @@ read the migration directory at runtime. Test sources, local `.env`, private
 backups, caches, reports and screenshots are not deployment artifacts.
 
 Production remains **BLOCKED**: frontend Zod has an open high advisory; verified
-backend HTTPS/proxy configuration, safe DB/browser acceptance and a separately
+backend HTTPS/proxy configuration, browser acceptance and a separately
 approved backup/restore rehearsal are outstanding. The frontend 503 safety gate
 must remain until HTTPS is independently verified. No push or deploy is part of
 this work.
@@ -99,5 +99,6 @@ this work.
 - [Manual smoke checklist](docs/manual-smoke-test.md)
 
 Historical audit/refactor reports have checksum-verified external archive copies.
-Their originals remain pending approval of removal; they are historical evidence,
-not the current release decision.
+After explicit approval on 2026-11-29, all three originals were removed only after
+their archive checksums were reverified. They remain historical evidence, not the
+current release decision.

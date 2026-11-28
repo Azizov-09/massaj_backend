@@ -4,7 +4,7 @@ Status: **PARTIALLY RESOLVED; production BLOCKED**. No direct dependency major
 migration or risk acceptance was authorized. Prisma remains 6.19.3 and Zod
 remains 3.25.76.
 
-Actual online npm audits were run before and after cleanup, both full and
+Actual online npm audits were run before and after cleanup and repeated on 2026-11-29, both full and
 `--omit=dev`, with `--offline=false` and the public npm registry. This machine's
 default `offline=true` empty reports are invalid. Evidence is stored outside
 both Git repositories in `D:/MASSAJ-CRM/FINAL-CLEANUP-2026-11-28/`.
