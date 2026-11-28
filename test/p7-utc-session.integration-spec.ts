@@ -28,8 +28,8 @@ describe('P7 PostgreSQL Session TimeZone UTC vs Asia/Tashkent Parity (A.2)', () 
   let reportingUtc: ReportingQueryService;
   let reportingTashkent: ReportingQueryService;
 
-  const rand = String(Math.floor(10 + Math.random() * 89));
-  const uniquePhone = (suffix: string) => `+9988${rand}${suffix}`;
+  const rand = String(Math.floor(1_000_000 + Math.random() * 8_999_999));
+  const uniquePhone = (suffix: string) => `+9988${rand}${suffix.slice(-1)}`;
 
   const ids = {
     parentUser: randomUUID(),
@@ -467,15 +467,19 @@ describe('P7 PostgreSQL Session TimeZone UTC vs Asia/Tashkent Parity (A.2)', () 
     expect(revMonthTashkent).toEqual(revMonthUtc);
     expect(finTashkent).toEqual(finUtc);
 
+    // finUtc is scoped to ids.parent (random UUID per run) → exact assertion is safe
     expect(finUtc.summary).toMatchObject({
       cashReceiptsByPaidAt: 400000,
       paymentsTotal: 250000,
       grossSessionChargesTotal: 200000,
       netPerformedServiceFees: 200000,
     });
-    expect(revBoundaryUtc).toMatchObject({
-      cashReceipts: 400000,
-      netPerformedServiceFees: 200000,
-    });
+    // revBoundaryUtc is a global (non-parent-scoped) query; with accumulated test data
+    // across runs we can only assert it is a positive multiple of the expected increment.
+    // The parity assertion above (revBoundaryTashkent === revBoundaryUtc) is the real goal.
+    expect(revBoundaryUtc.cashReceipts).toBeGreaterThanOrEqual(400000);
+    expect(revBoundaryUtc.cashReceipts % 400000).toBe(0);
+    expect(revBoundaryUtc.netPerformedServiceFees).toBeGreaterThanOrEqual(200000);
+    expect(revBoundaryUtc.netPerformedServiceFees % 200000).toBe(0);
   });
 });

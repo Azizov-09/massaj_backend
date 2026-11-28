@@ -9,7 +9,7 @@ import { NotificationType, OutboxStatus, Role, SpecialistStatus, UserStatus, Gen
 import * as argon2 from 'argon2';
 import { Queue } from 'bullmq';
 import cookieParser from 'cookie-parser';
-import { randomUUID } from 'crypto';
+import { randomInt, randomUUID } from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
 import { IS_PUBLIC_KEY } from '../src/common/decorators/public.decorator';
@@ -36,8 +36,8 @@ describe('P7 Security, Auth Hardening, Outbox & IDOR Matrix Integration Suite (P
 
   const accessSecret = 'P7-Access-Secret-Key-With-Strong-Entropy-987654!';
   const refreshSecret = 'P7-Refresh-Secret-Key-Different-Entropy-123456!';
-  const rand = String(Math.floor(10 + Math.random() * 89));
-  const phoneOf = (tag: string, n: number) => `+9985${tag}${rand}${String(n).padStart(5, '0')}`;
+  const rand = String(randomInt(1_000_000, 10_000_000));
+  const phoneOf = (tag: string, n: number) => `+998${tag}${rand}${n}`;
   const rawPassword = 'StrongP7Password!2026';
 
   const ids = {
@@ -564,7 +564,7 @@ describe('P7 Security, Auth Hardening, Outbox & IDOR Matrix Integration Suite (P
       .set('Authorization', `Bearer ${parentAToken}`)
       .send({
         name: 'Medical MRI',
-        fileKey: 's3://private-bucket/patients/secret-key.pdf',
+        fileKey: `s3://private-bucket/patients/secret-key-${randomUUID()}.pdf`,
         mimeType: 'application/pdf',
         size: 102400,
         type: 'MRI',
@@ -579,7 +579,7 @@ describe('P7 Security, Auth Hardening, Outbox & IDOR Matrix Integration Suite (P
       .get(`/api/v1/children/${ids.childA}/documents`)
       .set('Authorization', `Bearer ${parentAToken}`)
       .expect(200);
-    expect(JSON.stringify(listDocs.body)).not.toContain('secret-key.pdf');
+    expect(JSON.stringify(listDocs.body)).not.toContain('private-bucket');
 
     await request(app.getHttpServer())
       .get(`/api/v1/documents/${createdDoc.body.id as string}`)

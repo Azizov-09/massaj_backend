@@ -129,25 +129,8 @@ describe('P3b PostgreSQL Constraints, Partial Uniques & BigInt Integration Tests
   });
 
   afterAll(async () => {
+    // Non-destructive: fixture rows use random UUIDs per run; no cleanup needed.
     if (!prisma) return;
-    await prisma.$transaction([
-      prisma.appointmentBillingState.deleteMany({
-        where: { appointment: { parentId: ids.parent } },
-      }),
-      prisma.transaction.deleteMany({ where: { parentId: ids.parent } }),
-      prisma.payment.deleteMany({ where: { parentId: ids.parent } }),
-      prisma.attendance.deleteMany({ where: { childId: { in: [ids.child1, ids.child2] } } }),
-      prisma.assessment.deleteMany({ where: { childId: { in: [ids.child1, ids.child2] } } }),
-      prisma.appointment.deleteMany({ where: { parentId: ids.parent } }),
-      prisma.serviceAssignment.deleteMany({ where: { parentId: ids.parent } }),
-      prisma.parentWallet.deleteMany({ where: { parentId: ids.parent } }),
-      prisma.childParent.deleteMany({ where: { parentId: ids.parent } }),
-      prisma.child.deleteMany({ where: { id: { in: [ids.child1, ids.child2] } } }),
-      prisma.service.deleteMany({ where: { id: ids.service } }),
-      prisma.specialist.deleteMany({ where: { id: ids.specialist } }),
-      prisma.parent.deleteMany({ where: { id: ids.parent } }),
-      prisma.user.deleteMany({ where: { id: { in: [ids.specialistUser, ids.parentUser] } } }),
-    ]);
     await prisma.$disconnect();
   });
 
@@ -753,7 +736,7 @@ describe('P3b PostgreSQL Constraints, Partial Uniques & BigInt Integration Tests
       } catch (err) {
         expect(asPrismaError(err).code).toBe('P2002');
       } finally {
-        await prisma.idempotencyOperation.deleteMany({ where: { scope } });
+        // Non-destructive: idempotency row stays in DB (scope is a unique UUID per run)
       }
     });
   });

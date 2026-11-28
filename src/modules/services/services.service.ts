@@ -10,7 +10,7 @@ export class ServicesService {
   list(status?: ServiceStatus) {
     return this.prisma.service.findMany({
       where: status ? { status } : undefined,
-      orderBy: { name: 'asc' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
     });
   }
 

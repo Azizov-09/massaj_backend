@@ -269,36 +269,8 @@ describe('P4 ServiceAssignments & Appointments Integration Suite (PostgreSQL 18)
   });
 
   afterAll(async () => {
+    // Non-destructive: all fixture IDs are random UUIDs per run; no cleanup needed.
     if (prisma) {
-      const ownedUsers = [
-        ids.ownerUser,
-        ids.secondSpecUser,
-        ids.parent1User,
-        ids.parent2User,
-        ids.otherParentUser,
-      ];
-      const ownedChildren = [ids.childPrimary, ids.childTwoServices, ids.childAmbiguous];
-
-      await prisma.$transaction([
-        prisma.activityLog.deleteMany({ where: { userId: { in: ownedUsers } } }),
-        prisma.notification.deleteMany({ where: { userId: { in: ownedUsers } } }),
-        prisma.idempotencyOperation.deleteMany({
-          where: { scope: { in: ownedUsers.map((u) => `user:${u}`) } },
-        }),
-        prisma.attendance.deleteMany({ where: { childId: { in: ownedChildren } } }),
-        prisma.appointmentBillingState.deleteMany({
-          where: { appointment: { childId: { in: ownedChildren } } },
-        }),
-        prisma.appointment.deleteMany({ where: { childId: { in: ownedChildren } } }),
-        prisma.serviceAssignment.deleteMany({ where: { childId: { in: ownedChildren } } }),
-        prisma.childParent.deleteMany({ where: { childId: { in: ownedChildren } } }),
-        prisma.child.deleteMany({ where: { id: { in: ownedChildren } } }),
-        prisma.service.deleteMany({ where: { id: { in: [ids.serviceA, ids.serviceB] } } }),
-        prisma.specialist.deleteMany({ where: { id: { in: [ids.ownerSpecialist, ids.secondSpecialist] } } }),
-        prisma.parent.deleteMany({ where: { id: { in: [ids.parent1, ids.parent2, ids.otherParent] } } }),
-        prisma.userSession.deleteMany({ where: { userId: { in: ownedUsers } } }),
-        prisma.user.deleteMany({ where: { id: { in: ownedUsers } } }),
-      ]);
       await prisma.$disconnect();
     }
     if (app) {

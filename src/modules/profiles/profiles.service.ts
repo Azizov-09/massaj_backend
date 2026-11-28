@@ -190,7 +190,7 @@ export class ProfilesService {
           children: { select: { childId: true, isPrimary: true } },
           _count: { select: { children: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
       this.prisma.parent.count({ where }),
     ]);
@@ -215,7 +215,7 @@ export class ProfilesService {
         include: {
           user: { select: { id: true, fullName: true, phone: true, status: true, createdAt: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
       this.prisma.specialist.count({ where }),
     ]);

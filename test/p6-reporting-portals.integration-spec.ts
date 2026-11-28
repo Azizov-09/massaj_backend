@@ -57,9 +57,9 @@ describe('P6 Read API, Reporting, Portals & AUD-16..20 Integration Suite (Postgr
 
   const accessSecret = 'p6-integration-jwt-secret-minimum-32-chars!!';
   const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
-  const runRand = String(Math.floor(10 + Math.random() * 89));
+  const runRand = String(Math.floor(10_000 + Math.random() * 90_000));
   const uniquePhone = (tag: string, idx: number) =>
-    `+9987${tag}${runRand}${String(idx).padStart(5, '0')}`;
+    `+998${tag}${runRand}${String(idx).padStart(3, '0')}`;
 
   const ids = {
     ownerUser: randomUUID(),

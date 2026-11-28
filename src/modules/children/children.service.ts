@@ -58,7 +58,7 @@ export class ChildrenService {
       };
       where.AND = [specialistFilter];
     }
-    const [items, total] = await this.prisma.$transaction([this.prisma.child.findMany({ where, skip: (query.page - 1) * query.limit, take: query.limit, orderBy: { createdAt: 'desc' }, include: { parents: { include: { parent: { include: { user: { select: { fullName: true, phone: true } } } } } } } }), this.prisma.child.count({ where })]);
+    const [items, total] = await this.prisma.$transaction([this.prisma.child.findMany({ where, skip: (query.page - 1) * query.limit, take: query.limit, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], include: { parents: { include: { parent: { include: { user: { select: { fullName: true, phone: true } } } } } } } }), this.prisma.child.count({ where })]);
     return { items, meta: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) } };
   }
   async get(id: string, user: RequestUser) { await this.access.assertChildAccess(user, id); const child = await this.prisma.child.findUnique({ where: { id }, include: { parents: { include: { parent: { include: { user: { select: { id: true, fullName: true, phone: true } } } } } } } }); if (!child) throw new NotFoundException('Child not found'); return child; }

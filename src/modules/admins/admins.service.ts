@@ -103,7 +103,7 @@ export class AdminsService {
           createdAt: true,
           admin: { select: { id: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
       this.prisma.user.count({ where }),
     ]);

@@ -9,10 +9,11 @@ set -euo pipefail
 DOMAIN="${1:-}"          # e.g. api.massaj.uz  (pass as first argument)
 EMAIL="${2:-}"           # e.g. admin@massaj.uz (pass as second argument)
 APP_PORT="${3:-3000}"    # NestJS port (default 3000)
+FRONTEND_ORIGIN="${4:-https://massaj-frontend-zfqe.vercel.app}"  # Vercel / frontend origin
 
 if [[ -z "$DOMAIN" || -z "$EMAIL" ]]; then
-  echo "Usage: sudo bash setup-ssl.sh <domain> <admin-email> [app-port]"
-  echo "Example: sudo bash setup-ssl.sh api.massaj.uz admin@massaj.uz 3000"
+  echo "Usage: sudo bash setup-ssl.sh <domain> <admin-email> [app-port] [frontend-origin]"
+  echo "Example: sudo bash setup-ssl.sh api.massaj.uz admin@massaj.uz 3000 https://massaj-frontend-zfqe.vercel.app"
   exit 1
 fi
 
@@ -94,14 +95,16 @@ EOF
 
 nginx -t && systemctl reload nginx
 
-echo "=== [5/6] Updating .env: COOKIE_SECURE=true ==="
+echo "=== [5/6] Updating .env: COOKIE_SECURE=true, TRUST_PROXY=1 ==="
 ENV_FILE="/root/massaj-backend/.env"
 if [[ -f "$ENV_FILE" ]]; then
   sed -i 's/^COOKIE_SECURE=.*/COOKIE_SECURE=true/' "$ENV_FILE"
-  sed -i 's|^FRONTEND_URL=.*|FRONTEND_URL=https://massaj-frontent.vercel.app|' "$ENV_FILE"
-  echo "  .env updated: COOKIE_SECURE=true"
+  sed -i 's/^TRUST_PROXY=.*/TRUST_PROXY=1/' "$ENV_FILE"
+  grep -q '^TRUST_PROXY=' "$ENV_FILE" || echo 'TRUST_PROXY=1' >> "$ENV_FILE"
+  sed -i "s|^FRONTEND_URL=.*|FRONTEND_URL=${FRONTEND_ORIGIN}|" "$ENV_FILE"
+  echo "  .env updated: COOKIE_SECURE=true, TRUST_PROXY=1, FRONTEND_URL=${FRONTEND_ORIGIN}"
 else
-  echo "  WARNING: $ENV_FILE not found. Set COOKIE_SECURE=true manually!"
+  echo "  WARNING: $ENV_FILE not found. Set COOKIE_SECURE=true, TRUST_PROXY=1 manually!"
 fi
 
 echo "=== [6/6] Testing Certbot auto-renewal ==="
