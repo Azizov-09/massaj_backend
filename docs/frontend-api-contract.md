@@ -539,10 +539,10 @@ All account status/archive transitions are server-authorized and audited. Securi
 
 ## 24. Production Security & Release Blockers (`SEC-002`, `.env`, Migrations)
 
-- **HTTPS API Proxy Blocker (`SEC-002`)**: `MASSAJ-FRONTEND/vercel.json` hanuz `/api/:path*` so'rovlarini ochiq `http://104.248.29.65/api/:path*` manziliga yo'naltiradi. Hozircha tasdiqlangan HTTPS backend URL yo'qligi sababli **production release BLOCKED**. Deploydan oldin backend uchun TLS/HTTPS domen (`https://api.<domain>/api/:path*`) sozlanishi va `vercel.json` faqat tasdiqlangan HTTPS backendga ulanishi shart.
+- **HTTPS API Proxy Blocker (SEC-002)**: The committed frontend vercel.json returns 503 for /api and every descendant for all methods, before filesystem/SPA routing. There is no HTTP upstream. Production remains BLOCKED until an independently verified HTTPS backend replaces this safety gate.
 - **Tracked Frontend `.env` (`SEC-002`)**: `MASSAJ-FRONTEND/.env` `git rm --cached .env` bilan git indeksidan olib tashlandi va `.gitignore` ga `!.env.example` qo'shildi. Lokal `.env` ichida sirli parol/kalit yo'q (`VITE_API_URL`, `BACKEND_URL`), biroq tarixda qolgan qiymatlar/konfiglar uchun deploy muhitidagi barcha sirli kalitlar (backend `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, DB/Redis parollari, SMS API kalitlari) production oldidan majburiy **rotatsiya** qilinishi tavsiya etiladi.
 - **Health Migration Parity (`DEV-001`)**: `GET /health` diskdagi `prisma/migrations` papkalarini `_prisma_migrations` jadvalidagi `finished_at IS NOT NULL` qatorlar bilan solishtiradi; kutilayotgan migratsiya qolsa (`pendingCount > 0`) `healthy: false` qaytaradi.
-- **Legacy Integration Tests**: `test/*.integration-spec.ts` (47 ta test) `deleteMany` ishlatgani uchun ushbu no-destructive bosqichda **BLOCKED** qoldirildi; moliyaviy/DB tasdiqlash non-destructive `scripts/run-p9a1-pg-verify.ts` orqali bajariladi.
+- **Legacy Integration Tests**: The full suite is not authorized during final cleanup: P5 T16 calls backfillBillingState with apply=true. E2E separately uses deleteMany and DROP SCHEMA. Select safe legacy tests only after target/source review; the non-destructive scripts/run-p9a1-pg-verify.ts harness is the preferred financial verification. Current runs are BLOCKED until private Variant B credentials are supplied.
 
 
 

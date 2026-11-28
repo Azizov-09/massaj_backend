@@ -1,180 +1,103 @@
-# Children's Massage & Rehabilitation CRM — Backend API
+# MASSAJ CRM backend
 
-> Production-ready, secure, and high-performance backend CRM for a Children's Massage and Rehabilitation Center. Built with NestJS 11, Prisma ORM, PostgreSQL, Redis, and BullMQ.
+NestJS API for a children's massage and rehabilitation center with one owner who
+also performs treatment, plus a separate parent workspace. It manages clients,
+children, service courses, appointments, attendance, family wallets, payments,
+refunds/reversals, clinical history, reports and private notifications.
 
----
+## Local setup
 
-## 🌟 Key Architectural & Security Highlights
+Use Node.js 24 and npm with the committed lockfile. PostgreSQL is required;
+Redis is optional when outbox and Socket.IO are disabled.
 
-- **Role-Based Access Control (RBAC) & IDOR Protection**:
-  - Roles: `SUPER_ADMIN`, `ADMIN`, `SPECIALIST`, `PARENT`.
-  - Children are domain entities, not authentication roles. Access to children's clinical and personal data is protected by `AccessService` asserting parent-child custody and assigned specialist permissions.
-- **Authentication & Session Lifecycle**:
-  - Double-token architecture: short-lived access JWT (15m) + rotating refresh token in an `HttpOnly` cookie (`Secure; SameSite=None` in production, `SameSite=Lax` for local HTTP development).
-  - Password hashing with **Argon2id**.
-  - Token versioning (`tokenVersion`) allowing immediate session revocation across all active devices.
-  - Refresh token reuse detection: invalidating all sessions if an old token is replayed.
-  - Account lockout after 5 consecutive failed login attempts (15-minute cooldown).
-- **Financial Integrity**:
-  - Monetary values are stored as positive whole UZS integers; clients must not multiply amounts by 100.
-  - Transactions managed inside ACID transactions with balance verification and refund threshold validations.
-- **Clinical & Rehabilitation Engine**:
-  - Structured clinical records, assessments, and rehabilitation notes.
-  - Clinical assessments, attendance records, and developmental progress tracking.
-  - Explicit clinical event timestamps, relation-aware responses, and future-completion validation.
-- **Async Processing & Infrastructure**:
-  - Asynchronous background jobs powered by Redis and BullMQ.
-  - SMS gateway integration (Eskiz.uz) with exponential backoff retry and mock delivery mode for non-production environments.
-  - Real-time updates via WebSockets (`@nestjs/websockets` and `socket.io`).
-- **Observability & Security**:
-  - Secure HTTP headers via `helmet` (configured for Swagger UI compatibility).
-  - Rate limiting with `@nestjs/throttler`.
-  - Strict input validation with `class-validator` and `ValidationPipe` (`whitelist: true`, `forbidNonWhitelisted: true`).
-  - Automated health check endpoints (`/api/v1/health`).
-  - Comprehensive, interactive OpenAPI / Swagger documentation (`/api/docs`).
-
----
-
-## 🛠 Tech Stack
-
-- **Runtime & Framework**: Node.js 20+, NestJS 11, Express
-- **Database & ORM**: PostgreSQL 16+, Prisma ORM 6.16
-- **Caching & Queues**: Redis 7, BullMQ 5.58, ioredis
-- **Security**: Argon2, JWT, Helmet, Cookie-Parser, Throttler
-- **Documentation**: Swagger / OpenAPI 3.0
-- **Testing**: Jest 30, Supertest, ts-jest
-
----
-
-## 🚀 Getting Started (Local Setup)
-
-### 1. Prerequisites
-
-- PostgreSQL 16+ (running locally or cloud instance)
-- Redis 7+ (running locally or cloud instance)
-- Node.js 20+ and npm
-
-### 2. Environment Setup
-
-Copy `.env.example` to `.env` and set your database and redis credentials:
-
-```bash
-cp .env.example .env
-```
-
-### 3. Install Dependencies & Generate Prisma Client
-
-```bash
-npm install
-npx prisma generate
-```
-
-### 4. Run Database Migrations
-
-```bash
-npm run prisma:migrate
-```
-
-Mock data is never seeded implicitly. For an approved localhost development/test database, use the guarded reset described in `docs/goals-removal-plan.md`; otherwise run `npm run db:seed` only against an already approved seed dataset.
-
-### 5. Start Development Server
-
-```bash
+```sh
+npm ci
+npm run prisma:generate
 npm run start:dev
 ```
 
-The application will start on `http://localhost:3000`.
-- **API Base URL**: `http://localhost:3000/api/v1`
-- **Swagger Documentation**: `http://localhost:3000/api/docs`
-- **Health Check**: `http://localhost:3000/api/v1/health`
+Before starting, create a private `.env` from `.env.example` and configure an
+explicitly approved local database, independent JWT secrets, frontend origin,
+cookie settings and owner bootstrap variables. Never commit credentials.
+Use `AUTO_SEED=false`, `SMS_ENABLED=false`, `REDIS_URL=`, `OUTBOX_ENABLED=false`
+and `SOCKET_ENABLED=false` for the local profile without external integrations.
+The API base is `http://127.0.0.1:3000/api/v1`; the frontend development server
+is `http://localhost:3001` and must be allowed by backend CORS configuration.
 
----
+## Database setup and maintenance
 
-## 📑 Swagger / OpenAPI Documentation
+Preserve `prisma/schema.prisma` and all 16 migrations. Provision an approved
+empty local database separately, review the migration chain and backup policy,
+then use `npm run prisma:deploy` only when database changes are authorized.
+Do not use migration reset to resolve drift: partial indexes and CHECK
+constraints are maintained in SQL migrations.
 
-Interactive documentation is fully configured and annotated across all modules with request/response schemas, DTO validations, security schemes, parameter definitions, and status codes:
+The final cleanup does not authorize migrations, resets, seed/backfill apply,
+production/staging/development database connections or destructive cleanup.
+Verification may target only `p3b_tester@127.0.0.1:5432/massaj_p3b_test`, with a
+separately supplied private connection string. Every DB command must verify that
+target first. Shadow databases remain read-only.
 
-- URL: `http://localhost:3000/api/docs`
-- **Authentication**: Supports `Bearer <JWT>` via `Authorize` button.
-- **Tags**:
-  - `Authentication`: Login, refresh, multi-device logout, change password
-  - `Profiles`: Parent, Specialist, and Admin management
-  - `Children`: Child registry, parent delegation links, archiving
-  - `Appointments`: Course scheduling, calendar visibility, and lifecycle transitions
-  - `Clinical Records`: Attendance, assessments, and milestone progress
-  - `Finance`: Payments, ledger transactions, refunds, balances, debtor summaries
-  - `Services`: Therapy catalog, duration, pricing
-  - `Role Portals`: Dedicated endpoints for Parents and Specialists
-  - `Platform`: Legal consents, medical documents, clinic settings, audit logs
-  - `Announcements`: Broadcast messages and notifications
-  - `Analytics`: Executive dashboards, revenue, debt, and attendance KPIs
-  - `Reports`: Comprehensive operational, financial, and clinical reports
-  - `Notifications`: In-app notification feed, preferences, and delivery statistics
-  - `Health Probes`: PostgreSQL and Redis health status
+The schema, seeders, CLI guards, backfills, backup/restore instructions and all
+tests are retained. Development reset instructions are historical maintenance
+guidance requiring their own authorization, not a normal setup step.
 
----
+## Checks
 
-## 🧪 Testing & Code Quality
-
-Execute the test suites and quality gates:
-
-```bash
-# Run unit tests
-npm test
-
-# Run ESLint validation (0 errors, 0 warnings)
-npm run lint
-
-# TypeScript strict type check
+```sh
 npm run typecheck
-
-# Production build test
+npm run lint
 npm run build
-
-# Apply all migrations and run E2E in a generated local PostgreSQL schema
-# plus an empty, dedicated local Redis test database
-npm run test:e2e:isolated
-
-# Read-only database integrity report (non-zero exit means issues were found)
-npm run audit:data-integrity
-
-# Guarded localhost-only reset (requires three explicit confirmation variables)
-npm run db:reset:development
+npm run prisma:validate
+npm test
 ```
 
----
+Prisma validation needs no database connection. If the CLI attempts a blocked
+engine download on Windows, point the process variable
+`PRISMA_SCHEMA_ENGINE_BINARY` at the installed
+`node_modules/@prisma/engines/schema-engine-windows.exe`.
 
-## 📦 Project Structure
+The guarded non-destructive real PostgreSQL harness is
+`npx ts-node scripts/run-p9a1-pg-verify.ts`, with an inline, verified Variant B
+`DATABASE_URL`. Do not run the complete legacy integration or E2E runners during
+this cleanup: P5 T16 applies a backfill, and isolated E2E includes destructive
+schema/row cleanup. Review and select safe legacy tests individually.
 
-```text
-src/
-├── app/                  # Application root module & configuration
-├── common/               # Shared guards, decorators, interceptors, services, utils
-│   ├── decorators/       # CurrentUser, Roles, Public, etc.
-│   ├── guards/           # JwtAuthGuard, RolesGuard, ThrottleGuard
-│   ├── services/         # AccessService (IDOR defense)
-│   └── utils/            # MoneyUtil, PhoneUtil, SecurityUtil
-├── config/               # Joi validation schema & typed configs
-├── database/             # Prisma client service with lifecycle hooks
-├── infrastructure/       # BullMQ queues, Redis, SMS service (Eskiz)
-└── modules/
-    ├── analytics/        # Executive KPIs, retention, occupancy
-    ├── announcements/    # Internal broadcast messages
-    ├── auth/             # Login, refresh rotation, logout, password change
-    ├── children/         # Child profiles, parent delegation
-    ├── clinical/         # Clinical notes, treatment plans, contraindications
-    ├── finance/          # Payments, invoices, refunds, transactions
-    ├── health/           # Healthcheck and system probes
-    ├── notifications/    # Multi-channel alerts (SMS, push, in-app)
-    ├── platform/         # Audit logs, configuration, system health
-    ├── portals/          # Dedicated parent & specialist workflows
-    ├── profiles/         # User and specialist profile management
-    ├── reports/          # Financial and clinical reporting
-    └── services/         # Center service catalog & pricing tiers
+For live security checks, explicitly disable offline mode; this machine's
+default offline audit returns a misleading empty report:
+
+```sh
+npm audit --offline=false
+npm audit --omit=dev --offline=false
 ```
 
----
+## Production artifacts and release
 
-## 📄 License
+`npm run build` produces runtime JavaScript in `dist/`; tests, development
+seed/reset/test runners, declarations, source maps and compiler cache are
+excluded. Retain `dist/database/super-admin.seed.js`, the guarded owner bootstrap
+used by application startup, and the read-only integrity audit.
 
-UNLICENSED — Private and proprietary system for Children's Massage & Rehabilitation CRM.
+Deploy only the compiled output, required production dependencies, generated
+Prisma Client/native engine, schema and **all migration files**. Health checks
+read the migration directory at runtime. Test sources, local `.env`, private
+backups, caches, reports and screenshots are not deployment artifacts.
+
+Production remains **BLOCKED**: frontend Zod has an open high advisory; verified
+backend HTTPS/proxy configuration, safe DB/browser acceptance and a separately
+approved backup/restore rehearsal are outstanding. The frontend 503 safety gate
+must remain until HTTPS is independently verified. No push or deploy is part of
+this work.
+
+- [Final release status](docs/final-release-status.md)
+- [Production runbook](docs/production-runbook.md)
+- [Dependency security](docs/release-security.md)
+- [Frontend API contract](docs/frontend-api-contract.md)
+- [Migration and reconciliation](docs/migration-and-reconciliation.md)
+- [Concurrency verification and lock order](docs/p9a1-postgresql-verification.md)
+- [Service assignments](docs/service-assignments.md)
+- [Manual smoke checklist](docs/manual-smoke-test.md)
+
+Historical audit/refactor reports have checksum-verified external archive copies.
+Their originals remain pending approval of removal; they are historical evidence,
+not the current release decision.
