@@ -74,7 +74,8 @@
   },
   "overrides": {
     "@prisma/config": {
-      "effect": "3.22.1"
+      "effect": "3.22.1",
+      "deepmerge-ts": "8.0.0"
     }
   },
   "prisma": {
