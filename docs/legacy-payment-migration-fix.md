@@ -5,6 +5,39 @@ Reported backup: 52 PAYMENT ledger rows, 50 missing paymentId links, zero missin
 parents/children or wrong directions. These counts alone do not prove a mapping.
 The operator command validates the actual backup and refuses ambiguous data.
 
+## Goals follow-up after e658af5
+
+The VPS rehearsal passed payment reconciliation and finance restoration, then
+stopped at the original remove_goals guard. The first SQL error is P0001 when
+legacy Goal rows remain; Prisma's subsequent aborted-transaction message masks
+it. The earlier 17-migration test had no Goal records. Current populated legacy
+coverage corrects that gap and verifies the complete **18-migration chain**.
+
+`20261018090500_preserve_legacy_goals` preserves the original Goal table and its
+status enum under `public_legacy_goals` before the unchanged removal migration.
+No clinical rows are cleared. The runner recovers both known failed states and
+verifies Goal hashes before/after; VPS backup/rehearsal fingerprints now include
+these retained clinical rows too. See [Goals preservation](./goals-removal-plan.md).
+The named failed rehearsal `massaj_rehearsal_20261129160000_983633` is left intact;
+the command creates a fresh clone from a new production backup.
+
+All following phone-identity, P3a, P4, P5 and P6 migrations run through real Prisma
+CLI with non-empty assessments/progress/attendance/employees. Later guard errors
+are surfaced as `FIRST_SQL_ERROR` with the original SQLSTATE; identities are not
+invented and migrations are not skipped. This is local synthetic legacy coverage;
+the actual VPS backup must still pass the command's full rehearsal gate.
+
+Current follow-up verification: **19/19 PostgreSQL regression tests**, all
+**318/318 unit tests across 38 suites**, typecheck, lint, Prisma validation,
+Node/Bash syntax and the **384 MB heap production build PASS**. The first
+typecheck attempt exhausted a 384 MB heap; it passed
+at 1024 MB without source, assertion or timeout changes. The VPS wrapper builds
+successfully at its unchanged 384 MB limit and does not run the test compiler.
+All 17 existing migration SQL files, schema, package manifests/lockfile and the
+private environment match their starting checksums. The user's frontend diff is
+untouched. Current evidence is outside Git at
+`D:/MASSAJ-CRM/FINAL-GOALS-MIGRATION-FIX-2026-11-29/`.
+
 ## Mapping and preservation
 
 The initial schema has separate Payment receipts and Transaction ledger rows.
@@ -49,7 +82,7 @@ by this narrow repair. Their production guards remain unchanged. Legacy ledger
 balance/debt calculations remain the source of truth; no wallet or billing-state
 rewrite is part of this fix.
 
-## Verification
+## Initial e658af5 verification (superseded by populated Goals coverage above)
 
 - Local PostgreSQL only: p3b_tester@127.0.0.1:5432/massaj_p3b_test, unique schemas.
 - Actual original DDL reproduces 23514 / Transaction_payment_shape_check.

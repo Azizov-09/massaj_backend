@@ -4,6 +4,7 @@ const { mkdirSync, createReadStream, writeFileSync } = require('node:fs');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { Client } = require('pg');
+const { legacyGoalsFingerprint } = require('./lib/legacy-goals-fingerprint.cjs');
 
 const root = '/var/www/massaj_backend_next';
 const nextName = 'massaj-backend-next';
@@ -37,7 +38,8 @@ async function fingerprint(url) {
       FROM "Transaction" WHERE "type"<>'EXPENSE' GROUP BY "parentId" ORDER BY "parentId"`)).rows);
     const hasWallet = (await db.query(`SELECT to_regclass('"ParentWallet"') IS NOT NULL AS present`)).rows[0].present;
     const wallets = hash(hasWallet ? (await db.query('SELECT * FROM "ParentWallet" ORDER BY "id"')).rows : []);
-    return { payments, ledger, balances, wallets };
+    const goals = await legacyGoalsFingerprint(db);
+    return { payments, ledger, balances, wallets, goals };
   } finally { await db.end(); }
 }
 
@@ -95,7 +97,7 @@ async function main() {
       `--confirm-db=${dbName}`, `--confirm-host=${url.hostname}`, '--apply', '--maintenance-confirmed'];
     run(process.execPath, repairArgs(rehearsalName), { ...process.env, DATABASE_URL: rehearsal.toString() });
     assert.deepEqual(await fingerprint(rehearsal), before, 'Rehearsal changed financial data');
-    console.log('REHEARSAL_PASS: original chain recovered; receipts, ledger, wallets and balances unchanged');
+    console.log('REHEARSAL_PASS: full chain recovered; receipts, ledger, wallets, balances and legacy Goals unchanged');
     assert.deepEqual(await fingerprint(url), before, 'Production changed during maintenance; take a new backup');
 
     // This is the FIRST production mutation and is unreachable before rehearsal PASS.

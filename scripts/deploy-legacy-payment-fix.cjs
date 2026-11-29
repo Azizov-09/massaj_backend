@@ -1,12 +1,32 @@
 // This CLI is prepared for an operator; the agent only runs it on the guarded local test DB.
-const { readFileSync } = require('node:fs');
+const { readFileSync, readdirSync } = require('node:fs');
+const { deepStrictEqual } = require('node:assert');
 const { join } = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { Client } = require('pg');
+const { legacyGoalsFingerprint } = require('./lib/legacy-goals-fingerprint.cjs');
 
 const root = join(__dirname, '..');
 const failedMigration = '20261018090000_restore_appointments_and_finance_integrity';
 const repairMigration = '20261018085000_link_legacy_payment_transactions';
+const goalsMigration = '20261018091000_remove_goals';
+const preserveGoalsMigration = '20261018090500_preserve_legacy_goals';
+const migrationBody = name => readFileSync(join(root, 'prisma/migrations', name, 'migration.sql'), 'utf8')
+  .replace(/^\s*(?:BEGIN|COMMIT);\s*$/gm, '');
+
+async function reportFirstSqlError(client) {
+  const failure = (await client.query(`SELECT migration_name FROM "_prisma_migrations"
+    WHERE finished_at IS NULL AND rolled_back_at IS NULL ORDER BY started_at LIMIT 1`)).rows[0];
+  if (!failure || !readdirSync(join(root, 'prisma/migrations')).includes(failure.migration_name)) return;
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout = '10s'");
+    await client.query(migrationBody(failure.migration_name));
+  } catch (error) {
+    // Only SQLSTATE, migration name and first message; never DETAIL, rows or credentials.
+    console.error(`FIRST_SQL_ERROR migration=${failure.migration_name} code=${error.code || 'unknown'} message=${error.message}`);
+  } finally { await client.query('ROLLBACK'); }
+}
 
 function prisma(args, env) {
   const result = spawnSync(process.execPath, [join(root, 'node_modules/prisma/build/index.js'), ...args], {
@@ -46,12 +66,14 @@ async function main() {
     if (!lock.rows[0].locked) throw new Error('Another payment migration deployment is running');
     const failures = (await client.query(`SELECT migration_name, logs FROM "_prisma_migrations"
       WHERE finished_at IS NULL AND rolled_back_at IS NULL`)).rows;
-    if (failures.some(row => row.migration_name !== failedMigration
+    if (failures.some(row => ![failedMigration, goalsMigration].includes(row.migration_name)
         || (row.logs && !row.logs.includes('current transaction is aborted')
+          && !row.logs.includes('Goals removal blocked:')
           && !(row.logs.includes('23514') && row.logs.includes('Transaction_payment_shape_check'))))) {
+      await reportFirstSqlError(client);
       throw new Error('Unexpected failed migration; no history changes made');
     }
-    if (failures.length) {
+    if (failures.some(row => row.migration_name === failedMigration)) {
       // The original migration has BEGIN/COMMIT. Never mark partial DDL as rolled back.
       const remnants = (await client.query(`SELECT
         to_regclass('"Appointment"') IS NOT NULL
@@ -66,34 +88,40 @@ async function main() {
     const before = (await client.query(`SELECT COUNT(*)::int AS total,
       COUNT(*) FILTER (WHERE "paymentId" IS NULL)::int AS missing
       FROM "Transaction" WHERE "type" = 'PAYMENT'`)).rows[0];
-    const sql = readFileSync(join(root, 'prisma/migrations', repairMigration, 'migration.sql'), 'utf8');
+    const goalsBefore = await legacyGoalsFingerprint(client);
     // Use the identical SQL inside an outer transaction; dry-run always rolls back.
-    const body = sql.replace(/^\s*(?:BEGIN|COMMIT);\s*$/gm, '');
     try {
       await client.query('BEGIN');
-      await client.query(body);
-      if (failures.length) {
+      await client.query(migrationBody(repairMigration));
+      if (failures.some(row => row.migration_name === failedMigration)) {
         // Some Prisma 6 failures leave logs NULL because PostgreSQL aborted the
         // explicit transaction. Prove the ENTIRE unchanged migration can replay
         // after the repair before resolving even that failed history record.
-        const original = readFileSync(join(root, 'prisma/migrations', failedMigration, 'migration.sql'), 'utf8');
-        await client.query(original.replace(/^\s*(?:BEGIN|COMMIT);\s*$/gm, ''));
+        await client.query(migrationBody(failedMigration));
       }
+      await client.query(migrationBody(preserveGoalsMigration));
+      if (failures.some(row => row.migration_name === goalsMigration)) await client.query(migrationBody(goalsMigration));
+      deepStrictEqual(await legacyGoalsFingerprint(client), goalsBefore, 'Legacy Goal data must be preserved');
       await client.query('ROLLBACK');
     } catch (error) {
       await client.query('ROLLBACK');
-      throw new Error(error.message?.startsWith('LEGACY_PAYMENT_LINK_BLOCKED:')
-        ? error.message : 'Payment mapping preflight BLOCKED; no data or migration history changed');
+      throw new Error(error.code || error.message?.startsWith('LEGACY_')
+        ? `Migration preflight BLOCKED (${error.code || 'guard'}): ${error.message}`
+        : 'Migration preflight BLOCKED; no data or migration history changed');
     }
     console.log(JSON.stringify({ status: 'PREFLIGHT_PASS', paymentLedgerRows: before.total,
-      missingLinks: before.missing, uniquelyRecoverable: before.missing, apply }));
+      missingLinks: before.missing, uniquelyRecoverable: before.missing, legacyGoalsPreserved: goalsBefore.count, apply }));
     if (!apply) return;
-    if (failures.length) prisma(['migrate', 'resolve', '--rolled-back', failedMigration], env);
-    prisma(['migrate', 'deploy'], env);
+    for (const name of new Set(failures.map(row => row.migration_name))) {
+      prisma(['migrate', 'resolve', '--rolled-back', name], env);
+    }
+    try { prisma(['migrate', 'deploy'], env); }
+    catch (error) { await reportFirstSqlError(client); throw error; }
     const remaining = (await client.query(`SELECT COUNT(*)::int AS count FROM "Transaction"
       WHERE "type" = 'PAYMENT' AND "paymentId" IS NULL`)).rows[0].count;
     if (remaining !== 0) throw new Error('Post-deploy payment link verification failed');
-    console.log('MIGRATION_PASS: missing PAYMENT links = 0');
+    deepStrictEqual(await legacyGoalsFingerprint(client), goalsBefore, 'Post-deploy legacy Goal data changed');
+    console.log(`MIGRATION_PASS: missing PAYMENT links = 0; legacy Goal rows preserved = ${goalsBefore.count}`);
   } finally {
     await client.end();
   }

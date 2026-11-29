@@ -1,41 +1,64 @@
-# Goals Removal, Backup, and Rollback Plan
+# Legacy Goals preservation and migration recovery
 
 ## Current state
 
-Runtime Goals controllers, DTOs, service methods, portal queries, seed creation, Prisma model/relations, and `GoalStatus` are removed. The destructive database change is isolated in `20261018091000_remove_goals`; appointment and finance DDL live in the preceding non-destructive migration.
+Runtime Goals controllers, DTOs, service methods, portal queries, seed creation
+and Prisma model/relations remain removed. Historical clinical rows are retained
+in the database and are not reintroduced as an application feature.
 
-The Goals migration fails closed while even one `Goal` row remains. Fresh databases and approved development resets reach it with an empty Goal table and can proceed normally.
+The unchanged `20261018091000_remove_goals` guard raises **SQLSTATE P0001** while
+Goal rows remain. Prisma 6 may subsequently expose only **25P02 / current
+transaction is aborted**, hiding the first exception. A populated legacy fixture
+reproduces `Goals removal blocked: 50 Goal rows remain`. The earlier e658af5
+17-migration fixture had an empty Goal table; that coverage gap is corrected.
 
-## Development/test execution
+## Data-preserving migration
 
-1. Run `npm run audit:data-integrity` and confirm the target is localhost and seed-only.
-2. Obtain the data owner's confirmation that no real records must survive.
-3. Set the three one-shot process variables; never commit them as enabled:
-   - `ALLOW_DATABASE_RESET=true`
-   - `CONFIRM_SEED_ONLY_DATA=true`
-   - `CONFIRM_DATABASE_NAME=<exact database name>`
-4. Run `npm run db:reset:development`.
-5. The command exports Goal rows to `.local-backups/`, writes a SHA-256 sidecar, re-reads and verifies the backup, resets migrations, seeds twice, and compares both verified summaries.
-6. Run migration status, integrity audit, and isolated E2E again.
+New migration `20261018090500_preserve_legacy_goals` runs after finance restoration
+and before the original Goals migration. For the production public schema it
+moves `Goal` and `GoalStatus` to **public_legacy_goals** using
+[`ALTER TABLE SET SCHEMA`](https://www.postgresql.org/docs/18/sql-altertable.html)
+and [`ALTER TYPE SET SCHEMA`](https://www.postgresql.org/docs/18/sql-altertype.html).
+The existing table, rows, IDs, timestamps, enum labels, defaults, indexes,
+constraints and foreign keys survive. No copying/recreating clinical records,
+DELETE, TRUNCATE, CASCADE, reset or constraint disabling is used.
 
-The local JSON export is development-only and is excluded from Git. It is not an acceptable production backup.
+The archive name is `<active_schema>_legacy_goals`, isolating test schemas too.
+The operation is transactional and idempotent; name collisions stop it without
+merging or overwriting. Existing fully migrated databases without Goal do not
+need data invented or restored. Full pg_dump backups include the archive schema.
 
-## Production/staging approval gate
+The old removal migration then runs unchanged against the retired public names.
+It is never marked as applied to skip its SQL. The earlier 17 migration files
+and Prisma schema remain byte-for-byte unchanged.
 
-Do not use the reset command outside localhost. Before deleting any non-empty Goals dataset:
+## Recovery and complete-chain verification
 
-1. Take a PostgreSQL point-in-time/full backup and verify restoration in a separate environment.
-2. Export the `Goal` table with schema metadata to approved encrypted storage.
-3. Record environment, row count, backup URI, checksum, approver, operator, and maintenance window.
-4. Verify no application, report, integration, or direct SQL consumer reads Goals.
-5. Deploy the Goals-free runtime and observe it for one release window.
-6. With explicit approval, archive and clear the Goal rows, then run `prisma migrate deploy`.
-7. Re-run the 12-check integrity audit and clinical/children/attendance/portal/analytics/report regression suites.
+The existing guarded recovery runner now accepts the known failed finance OR
+Goals migration. It dry-runs preservation and the original failed SQL, verifies
+Goal count/content fingerprints, and rolls back the preflight before resolving
+only that failed record as rolled back. Normal `migrate deploy` executes all
+pending migrations. Any later failure is replayed inside a rolled-back diagnostic
+transaction to report its first SQLSTATE/message rather than only 25P02. Unknown
+history and ambiguous identity data are not automatically repaired or skipped.
 
-If rows were not cleared, the migration raises an exception and the transaction rolls back without dropping the table or enum.
+Regression coverage now includes 50 Goals, 52 assessments, 52 progress entries,
+52 legacy attendance rows (including LATE/NO_SHOW), employees and 52 payment
+receipts. All **18 migrations** are rehearsed through real Prisma CLI from failed
+finance, failed Goals and pre-clinical-date legacy states. Full clinical and
+financial fingerprints agree; archive object OIDs and FK enforcement are tested.
+An intentionally invalid legacy phone remains unchanged and reports the later
+phone-identity guard's original P0001. No identity is guessed to force migration.
 
-## Rollback
+## VPS execution
 
-Preferred rollback is PostgreSQL point-in-time restore to a new database, verification of row counts/checksums and foreign keys, then traffic cutover plus redeployment of the previous compatible application.
+Use the one-copy command in [legacy-payment-migration-fix.md](./legacy-payment-migration-fix.md).
+It takes a fresh private backup, restores into a new rehearsal database and
+requires the complete chain plus financial AND Goal fingerprints to pass before
+production migration. The previously failed rehearsal database is retained.
+Nginx, SSL and domain settings are not changed. The coding agent does not connect
+to the production or VPS rehearsal database.
 
-If a logical restore is approved instead, recreate `GoalStatus`, `Goal`, its primary key, child/specialist indexes and foreign keys from the original initialization migration; import the encrypted export; verify every Child/Specialist relation and checksum; then deploy the previous schema/client. Never recreate Goals from guessed or partial business data.
+There is no automatic destructive rollback. Never clear clinical Goals to make
+this migration pass, and never use the development reset workflow on production.
+Recovery uses the retained full backup and verified archive, not guessed records.

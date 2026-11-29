@@ -59,7 +59,7 @@ destructive cleanup is part of this check. Keep the encrypted backup, checksum a
   npx prisma migrate deploy
   ```
 - **NEVER** run `prisma migrate dev` or `prisma migrate reset` against staging or production. `prisma/schema.prisma` intentionally omits partial unique indexes (`WHERE ...`) and SQL `CHECK` constraints managed directly in migration SQL; `migrate dev` will detect shadow drift and risk dropping constraints or data.
-  - Ordered migration chain (17 migrations total; legacy recovery details in
+  - Ordered migration chain (18 migrations total; legacy recovery details in
     [legacy-payment-migration-fix.md](./legacy-payment-migration-fix.md)):
   1. `20260927195555_init`
   2. `20261003154805_add_employee_and_user_email`
@@ -69,15 +69,16 @@ destructive cleanup is part of this check. Keep the encrypted backup, checksum a
   6. `20261017090000_add_clinical_event_dates`
   7. `20261018085000_link_legacy_payment_transactions`
   8. `20261018090000_restore_appointments_and_finance_integrity`
-  9. `20261018091000_remove_goals`
-  10. `20261024120000_phone_identity_and_user_lifecycle`
-  11. `20261125100000_p3a_expand_tables_and_columns`
-  12. `20261125101000_p3a_relax_legacy_constraints`
-  13. `20261125102000_p3a_partial_uniques_and_checks`
-  14. `20261125110000_p4_appointment_reschedule_unique`
-  15. `20261125120000_p5_billing_enum_free`
-  16. `20261125121000_p5_billing_state_cutover`
-  17. `20261125130000_p6_reporting_read_indexes`
+  9. `20261018090500_preserve_legacy_goals`
+  10. `20261018091000_remove_goals`
+  11. `20261024120000_phone_identity_and_user_lifecycle`
+  12. `20261125100000_p3a_expand_tables_and_columns`
+  13. `20261125101000_p3a_relax_legacy_constraints`
+  14. `20261125102000_p3a_partial_uniques_and_checks`
+  15. `20261125110000_p4_appointment_reschedule_unique`
+  16. `20261125120000_p5_billing_enum_free`
+  17. `20261125121000_p5_billing_state_cutover`
+  18. `20261125130000_p6_reporting_read_indexes`
 
 ---
 
