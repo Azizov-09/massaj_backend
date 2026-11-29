@@ -25,6 +25,7 @@ async function bootstrap(): Promise<void> {
   const bodyLimit = configService.getOrThrow('requestBodyLimit', { infer: true });
   const swaggerEnabled = configService.getOrThrow('features.swaggerEnabled', { infer: true });
   const port = configService.getOrThrow('port', { infer: true });
+  const host = configService.getOrThrow('host', { infer: true });
 
   app.set('trust proxy', trustProxy);
   app.useBodyParser('json', { limit: bodyLimit });
@@ -123,7 +124,7 @@ async function bootstrap(): Promise<void> {
     logger.error(`[SuperAdminSeed] Error during initial super admin seed check: ${redactErrorMessage(err)}`);
   }
 
-  await app.listen(port, '0.0.0.0');
+  await app.listen(port, host);
   logger.log(`Server listening on port ${port} (trustProxy=${String(trustProxy)})`);
   if (swaggerEnabled) logger.log(`Swagger documentation available at http://localhost:${port}/api/docs`);
 }

@@ -3,6 +3,7 @@ import { resolveTrustProxySetting } from '../common/utils/http-config.util';
 export interface AppConfiguration {
   nodeEnv: string;
   port: number;
+  host: string;
   frontendUrl: string;
   trustProxy: boolean | number;
   requestBodyLimit: string;
@@ -65,6 +66,7 @@ export default (): AppConfiguration => {
   return {
     nodeEnv,
     port: Number(process.env.PORT ?? 3000),
+    host: process.env.HOST?.trim() || '0.0.0.0',
     frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:5173',
     trustProxy: resolveTrustProxySetting(process.env.TRUST_PROXY),
     requestBodyLimit: process.env.REQUEST_BODY_LIMIT?.trim() || '1mb',

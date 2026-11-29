@@ -17,6 +17,7 @@ function validateJwtSecretStrength(value: string, helpers: Joi.CustomHelpers): s
 export const environmentSchema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
   PORT: Joi.number().port().default(3000),
+  HOST: Joi.string().ip().default('0.0.0.0'),
   DATABASE_URL: Joi.string().uri({ scheme: ['postgres', 'postgresql'] }).required(),
   DB_CONNECT_TIMEOUT_S: Joi.number().integer().min(1).max(60).default(10),
   DB_POOL_TIMEOUT_S: Joi.number().integer().min(1).max(60).default(10),

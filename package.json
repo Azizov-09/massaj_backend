@@ -20,6 +20,8 @@
     "prisma:validate": "prisma validate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
+    "prisma:deploy:legacy-payments": "node scripts/deploy-legacy-payment-fix.cjs",
+    "test:legacy-payment-migration": "node --test test/legacy-payment-migration.test.cjs",
     "audit:data-integrity": "ts-node src/database/data-integrity.audit.ts",
     "seed": "ts-node prisma/seed.ts",
     "db:seed": "prisma db seed",
