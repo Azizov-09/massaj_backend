@@ -1,0 +1,39 @@
+# Render backend deployment
+
+`render.yaml` provisions a paid Node web service and a new PostgreSQL database
+in Frankfurt. Review Render's recurring charges before applying the Blueprint.
+It does not migrate existing local/VPS records into the new database.
+
+1. Create a Blueprint from `Azizov-09/massaj_backend`, branch `final-backend`.
+   The backend repository itself is the root; leave Root Directory empty.
+2. Fill the prompted JWT and `SUPER_ADMIN_*` values from the private local `.env`.
+   Set `FRONTEND_URL` to the actual frontend HTTPS origin, without a path.
+   Never commit `.env` or upload the private backup to GitHub.
+3. `DATABASE_URL` is supplied automatically from `massaj-db`. Do not replace it
+   with the old localhost URL or import a blank `DATABASE_URL` over this binding.
+   For a manual Web Service, copy the database's Internal Database URL instead.
+4. Build: `npm ci --include=dev && npm run build`. Pre-deploy:
+   `npm run prisma:deploy`. Start: `npm run start:prod`.
+   Migrations run on the new database before the new server starts.
+5. Confirm `/api/v1/health/ready` returns HTTP 200, check the initial Super Admin
+   creation log, and verify login. The generated password bootstraps a new admin;
+   it does not reset an existing account's password.
+
+The private `.env` has new independent JWT secrets, a random admin password,
+`PORT=10000`, secure host-only cookies and proxy support. `DATABASE_URL` and
+`FRONTEND_URL` intentionally remain empty until actual service URLs are known;
+the application will reject this incomplete configuration.
+The previous environment is preserved under the ignored `.local-backups/` directory.
+`SUPER_ADMIN_EMAIL` was omitted because the bootstrap code does not use it.
+
+Redis, background outbox processing, realtime sockets, SMS, Swagger and demo
+seeding are disabled in this initial profile. REST API polling remains available.
+The direct cross-site frontend profile uses `COOKIE_SAMESITE=none` and HTTPS;
+verify refresh cookies in the actual browser. A same-origin API proxy can use
+`COOKIE_SAMESITE=lax` instead.
+
+Frontend integration is separate: its current Vercel config intentionally returns
+503 for `/api`. After verifying the live backend HTTPS endpoint, replace that
+gate with the verified backend proxy, or configure the frontend API base URL for
+direct HTTPS calls. Keep existing data and backups on their original host until
+any separately planned migration is complete.
