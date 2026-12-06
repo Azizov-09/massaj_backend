@@ -26,6 +26,10 @@ The private `.env` has new independent JWT secrets, a random admin password,
 the application will reject this incomplete configuration.
 The previous environment is preserved under the ignored `.local-backups/` directory.
 `SUPER_ADMIN_EMAIL` was omitted because the bootstrap code does not use it.
+Redundant default values and development reset flags are omitted from the
+production `.env`. The application still applies its request body, rate limit
+and database timeout defaults; database reset remains disabled without explicit
+opt-in. `AUTO_SEED` is unused: runtime never seeds demo data.
 
 Redis, background outbox processing, realtime sockets, SMS, Swagger and demo
 seeding are disabled in this initial profile. REST API polling remains available.

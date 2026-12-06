@@ -41,8 +41,6 @@ services:
         value: none
       - key: TRUST_PROXY
         value: "1"
-      - key: REQUEST_BODY_LIMIT
-        value: 1mb
       - key: DB_POOL_LIMIT
         value: "5"
       - key: REDIS_URL
@@ -51,21 +49,9 @@ services:
         value: "false"
       - key: SOCKET_ENABLED
         value: "false"
-      - key: THROTTLE_TTL
-        value: "60000"
-      - key: THROTTLE_LIMIT
-        value: "100"
-      - key: LOGIN_THROTTLE_TTL
-        value: "60000"
-      - key: LOGIN_THROTTLE_LIMIT
-        value: "5"
       - key: SMS_ENABLED
         value: "false"
-      - key: AUTO_SEED
-        value: "false"
       - key: SWAGGER_ENABLED
-        value: "false"
-      - key: ALLOW_DATABASE_RESET
         value: "false"
       - key: SUPER_ADMIN_PHONE
         sync: false
