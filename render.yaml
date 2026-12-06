@@ -24,7 +24,7 @@ services:
           name: massaj-db
           property: connectionString
       - key: FRONTEND_URL
-        sync: false
+        value: https://massaj-crm-uz.vercel.app
       - key: JWT_ACCESS_SECRET
         sync: false
       - key: JWT_REFRESH_SECRET

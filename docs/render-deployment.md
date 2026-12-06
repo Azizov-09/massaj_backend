@@ -7,7 +7,7 @@ It does not migrate existing local/VPS records into the new database.
 1. Create a Blueprint from `Azizov-09/massaj_backend`, branch `final-backend`.
    The backend repository itself is the root; leave Root Directory empty.
 2. Fill the prompted JWT and `SUPER_ADMIN_*` values from the private local `.env`.
-   Set `FRONTEND_URL` to the actual frontend HTTPS origin, without a path.
+   `FRONTEND_URL` is set to `https://massaj-crm-uz.vercel.app`.
    Never commit `.env` or upload the private backup to GitHub.
 3. `DATABASE_URL` is supplied automatically from `massaj-db`. Do not replace it
    with the old localhost URL or import a blank `DATABASE_URL` over this binding.
@@ -20,8 +20,9 @@ It does not migrate existing local/VPS records into the new database.
    it does not reset an existing account's password.
 
 The private `.env` has new independent JWT secrets, a random admin password,
-`PORT=10000`, secure host-only cookies and proxy support. `DATABASE_URL` and
-`FRONTEND_URL` intentionally remain empty until actual service URLs are known;
+`PORT=10000`, secure host-only cookies and proxy support.
+`FRONTEND_URL` is configured as `https://massaj-crm-uz.vercel.app`.
+`DATABASE_URL` intentionally remains empty until the actual database URL is known;
 the application will reject this incomplete configuration.
 The previous environment is preserved under the ignored `.local-backups/` directory.
 `SUPER_ADMIN_EMAIL` was omitted because the bootstrap code does not use it.
