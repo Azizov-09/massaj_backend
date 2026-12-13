@@ -16,6 +16,7 @@ import {
   buildSwaggerHelmetMiddleware,
 } from './common/utils/http-config.util';
 import { redactErrorMessage } from './common/utils/redaction.util';
+import { completeResponseContracts } from './common/openapi/document';
 
 async function bootstrap(): Promise<void> {
   const logger = new Logger('Bootstrap');
@@ -101,7 +102,7 @@ async function bootstrap(): Promise<void> {
     .build();
 
   if (swaggerEnabled) {
-    const document = SwaggerModule.createDocument(app, config);
+    const document = completeResponseContracts(SwaggerModule.createDocument(app, config));
     SwaggerModule.setup('api/docs', app, document, {
       swaggerOptions: {
         persistAuthorization: true,

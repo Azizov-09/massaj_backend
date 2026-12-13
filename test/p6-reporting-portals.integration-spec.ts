@@ -16,6 +16,7 @@ import {
 } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
+import { observeResponseContracts } from './observe-response-contracts';
 import { GlobalExceptionFilter } from '../src/common/filters/global-exception.filter';
 import { JwtAuthGuard } from '../src/common/guards/jwt-auth.guard';
 import { RolesGuard } from '../src/common/guards/roles.guard';
@@ -52,6 +53,7 @@ import { localDateAndTimeToUtc, utcToLocalParts } from '../src/common/time/cente
 
 describe('P6 Read API, Reporting, Portals & AUD-16..20 Integration Suite (PostgreSQL 18)', () => {
   let app: INestApplication;
+  let contracts: ReturnType<typeof observeResponseContracts>;
   let prisma: PrismaService;
   let jwt: JwtService;
 
@@ -139,6 +141,7 @@ describe('P6 Read API, Reporting, Portals & AUD-16..20 Integration Suite (Postgr
     }).compile();
 
     app = moduleRef.createNestApplication();
+    contracts = observeResponseContracts(app);
     app.use((req: unknown, res: unknown, next: () => void) =>
       new RequestIdMiddleware().use(req as never, res as never, next),
     );
@@ -152,6 +155,7 @@ describe('P6 Read API, Reporting, Portals & AUD-16..20 Integration Suite (Postgr
       }),
     );
     await app.init();
+    contracts.initialize();
 
     prisma = app.get(PrismaService);
     jwt = app.get(JwtService);
@@ -238,6 +242,7 @@ describe('P6 Read API, Reporting, Portals & AUD-16..20 Integration Suite (Postgr
     parentCToken = jwt.sign({ sub: ids.parentCUser, role: Role.PARENT, tv: 0, sid: ids.parentCSession });
   });
 
+  afterAll(() => { expect(contracts?.errors).toEqual([]); });
   afterAll(async () => {
     await app.close();
   });

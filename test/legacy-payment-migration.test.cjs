@@ -4,7 +4,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { readFileSync, readdirSync, mkdirSync, copyFileSync, mkdtempSync, rmSync } = require('node:fs');
 const { join, resolve, sep } = require('node:path');
 const { tmpdir } = require('node:os');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { Client } = require('pg');
 const { legacyGoalsFingerprint } = require('../scripts/lib/legacy-goals-fingerprint.cjs');
 
@@ -27,7 +27,13 @@ function guardedUrl() {
   try { url = new URL(process.env.DATABASE_URL); } catch { throw new Error('Inline local test DATABASE_URL required'); }
   assert.ok(['postgres:', 'postgresql:'].includes(url.protocol));
   assert.equal(url.hostname, '127.0.0.1');
-  assert.equal(url.port || '5432', '5432');
+  const expectedPort = process.env.MASSAJ_TEST_PG_PORT || '5432';
+  if (process.env.MASSAJ_TEST_PG_PORT) {
+    assert.equal(process.env.NODE_ENV, 'test');
+    assert.equal(process.env.TEST_DATABASE_URL, process.env.DATABASE_URL);
+    assert.ok(Number.isInteger(Number(expectedPort)) && Number(expectedPort) >= 1024 && Number(expectedPort) <= 65535);
+  }
+  assert.equal(url.port || '5432', expectedPort);
   assert.equal(decodeURIComponent(url.username), 'p3b_tester');
   assert.equal(url.pathname, '/massaj_p3b_test');
   assert.notEqual((process.env.NODE_ENV || '').toLowerCase(), 'production');
@@ -132,7 +138,7 @@ before(async () => {
   await client.connect();
   const identity = (await client.query(`SELECT current_database() AS db, current_user AS usr,
     host(inet_server_addr()) AS host, inet_server_port() AS port`)).rows[0];
-  assert.deepEqual(identity, { db: 'massaj_p3b_test', usr: 'p3b_tester', host: '127.0.0.1', port: 5432 });
+  assert.deepEqual(identity, { db: 'massaj_p3b_test', usr: 'p3b_tester', host: '127.0.0.1', port: Number(baseUrl.port || 5432) });
   publicDigest = await fingerprint(client);
   await client.query(`CREATE SCHEMA "${schema}"`);
   await client.query(`SET search_path TO "${schema}", pg_catalog`);
@@ -281,7 +287,9 @@ for (const phase of ['finance', 'goals', 'preclinical', 'invalid-phone']) test(
   const fullSchema = `payment_chain_${randomUUID().replaceAll('-', '')}`;
   const fullUrl = new URL(baseUrl);
   fullUrl.searchParams.set('schema', fullSchema);
-  const db = new Client({ connectionString: fullUrl.toString(), options: `-c search_path=${fullSchema},pg_catalog` });
+  fullUrl.searchParams.set('options', `-c search_path=${fullSchema},pg_catalog -c statement_timeout=15000 -c lock_timeout=10000`);
+  const db = new Client({ connectionString: fullUrl.toString(), query_timeout: 20000,
+    options: `-c search_path=${fullSchema},pg_catalog -c statement_timeout=15000 -c lock_timeout=10000` });
   await db.connect();
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'massaj-payment-chain-'));
   const fixtureMigrations = join(fixtureRoot, 'migrations');
@@ -293,18 +301,30 @@ for (const phase of ['finance', 'goals', 'preclinical', 'invalid-phone']) test(
     copyFileSync(join(migrationRoot, name, 'migration.sql'), join(fixtureMigrations, name, 'migration.sql'));
   };
   const env = { ...process.env, DATABASE_URL: fullUrl.toString(), NODE_ENV: 'test', PRISMA_HIDE_UPDATE_MESSAGE: '1' };
-  const run = (entry, args) => {
-    const result = spawnSync(process.execPath, [entry, ...args], { cwd: root, env, encoding: 'utf8', timeout: 90000 });
-    const output = `${result.stdout || ''}\n${result.stderr || ''}`.replace(/postgres(?:ql)?:\/\/\S+/g, '[REDACTED_DB_URL]');
-    return { status: result.status, output };
-  };
+  const run = (entry, args) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [entry, ...args], { cwd: root, env, windowsHide: true });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.stderr.on('data', chunk => { output += chunk; });
+    const timer = setTimeout(() => {
+      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+      else child.kill('SIGKILL');
+    }, 90000);
+    child.on('error', error => { clearTimeout(timer); reject(error); });
+    child.on('close', status => {
+      clearTimeout(timer);
+      resolve({ status, output: output.replace(/postgres(?:ql)?:\/\/\S+/g, '[REDACTED_DB_URL]') });
+    });
+  });
   const deploy = () => run(join(root, 'node_modules/prisma/build/index.js'), ['migrate', 'deploy', '--schema', join(fixtureRoot, 'schema.prisma')]);
   const args = ['--confirm-db=massaj_p3b_test', '--confirm-host=127.0.0.1'];
   try {
     await db.query(`CREATE SCHEMA "${fullSchema}"`);
+    assert.equal((await db.query('SELECT current_schema() AS name')).rows[0].name, fullSchema,
+      'Every fixture connection must use its own schema, never public or another locked fixture');
     const initial = phase === 'preclinical' ? oldMigrations.filter(name => name !== clinicalDates) : oldMigrations;
     initial.forEach(copyMigration);
-    let result = deploy();
+    let result = await deploy();
     assert.equal(result.status, 0, result.output);
     await seed(db);
     const before = await fingerprint(db);
@@ -313,7 +333,7 @@ for (const phase of ['finance', 'goals', 'preclinical', 'invalid-phone']) test(
     if (phase === 'preclinical') copyMigration(clinicalDates);
     if (phase !== 'finance') copyMigration(repair);
     migrations.filter(name => name > repair && name !== goalsPreserve).forEach(copyMigration);
-    result = deploy();
+    result = await deploy();
     assert.notEqual(result.status, 0);
     // Prisma 6 can report only "current transaction is aborted" and leave logs
     // NULL; the direct PostgreSQL test above verifies the exact 23514 constraint.
@@ -325,14 +345,14 @@ for (const phase of ['finance', 'goals', 'preclinical', 'invalid-phone']) test(
     const receipt = (await db.query(`SELECT * FROM "Payment" WHERE "id"='50000000-0000-4000-8000-000000000002'`)).rows[0];
     await db.query(`UPDATE "Payment" SET "parentId"='20000000-0000-4000-8000-000000000001',
       "childId"='30000000-0000-4000-8000-000000000001',"amount"=300000 WHERE "id"=$1`, [receipt.id]);
-    result = run(join(root, 'scripts/deploy-legacy-payment-fix.cjs'), [...args, '--apply', '--maintenance-confirmed']);
+    result = await run(join(root, 'scripts/deploy-legacy-payment-fix.cjs'), [...args, '--apply', '--maintenance-confirmed']);
     assert.notEqual(result.status, 0, 'Ambiguous mapping must prevent deploy');
     assert.equal(await missing(db), missingBefore);
     assert.equal((await db.query('SELECT COUNT(*)::int AS n FROM "_prisma_migrations" WHERE rolled_back_at IS NOT NULL')).rows[0].n, 0);
     await db.query('UPDATE "Payment" SET "parentId"=$1,"childId"=$2,"amount"=$3 WHERE "id"=$4',
       [receipt.parentId, receipt.childId, receipt.amount, receipt.id]);
     assert.equal(await fingerprint(db), before);
-    result = run(join(root, 'scripts/deploy-legacy-payment-fix.cjs'), args);
+    result = await run(join(root, 'scripts/deploy-legacy-payment-fix.cjs'), args);
     assert.equal(result.status, 0, result.output);
     assert.equal(await missing(db), missingBefore, 'Dry-run must not persist links');
     assert.equal((await db.query(`SELECT to_regclass('"Goal"') IS NOT NULL AS present`)).rows[0].present, true,
@@ -340,7 +360,7 @@ for (const phase of ['finance', 'goals', 'preclinical', 'invalid-phone']) test(
     if (phase === 'invalid-phone') {
       await db.query(`UPDATE "User" SET "phone"='invalid-legacy-phone' WHERE "id"='10000000-0000-4000-8000-000000000001'`);
     }
-    result = run(join(root, 'scripts/deploy-legacy-payment-fix.cjs'), [...args, '--apply', '--maintenance-confirmed']);
+    result = await run(join(root, 'scripts/deploy-legacy-payment-fix.cjs'), [...args, '--apply', '--maintenance-confirmed']);
     if (phase === 'invalid-phone') {
       assert.notEqual(result.status, 0);
       assert.match(result.output, /FIRST_SQL_ERROR migration=20261024120000_phone_identity_and_user_lifecycle code=P0001 message=PHONE_IDENTITY_PREFLIGHT/);
@@ -358,7 +378,7 @@ for (const phase of ['finance', 'goals', 'preclinical', 'invalid-phone']) test(
     assert.equal((await db.query(`SELECT COUNT(*)::int AS n FROM "Assessment" WHERE "assessedAt" <> "createdAt"`)).rows[0].n, 0);
     assert.equal((await db.query(`SELECT COUNT(*)::int AS n FROM "ProgressEntry" WHERE "occurredAt" <> "createdAt"`)).rows[0].n, 0);
     assert.equal((await db.query('SELECT COUNT(*)::int AS n FROM "_prisma_migrations" WHERE finished_at IS NOT NULL')).rows[0].n, 18);
-    result = run(join(root, 'scripts/deploy-legacy-payment-fix.cjs'), [...args, '--apply', '--maintenance-confirmed']);
+    result = await run(join(root, 'scripts/deploy-legacy-payment-fix.cjs'), [...args, '--apply', '--maintenance-confirmed']);
     assert.equal(result.status, 0, result.output);
     assert.equal(await fingerprint(db), before);
     assert.equal(await clinicalFingerprint(db), clinicalBefore);

@@ -22,10 +22,14 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:deploy:legacy-payments": "node scripts/deploy-legacy-payment-fix.cjs",
     "test:legacy-payment-migration": "node --test test/legacy-payment-migration.test.cjs",
+    "test:deploy-safety": "node --test test/deploy-backend-safe.test.cjs",
     "audit:data-integrity": "ts-node src/database/data-integrity.audit.ts",
     "seed": "ts-node prisma/seed.ts",
     "db:seed": "prisma db seed",
-    "db:reset:development": "ts-node src/database/reset-development.ts"
+    "db:reset:development": "ts-node src/database/reset-development.ts",
+    "test:regression": "node scripts/run-full-regression.cjs",
+    "openapi:generate": "node scripts/generate-response-contracts.cjs",
+    "openapi:check": "node scripts/generate-response-contracts.cjs --check"
   },
   "dependencies": {
     "@nestjs/bullmq": "^11.0.3",
@@ -54,6 +58,7 @@
     "socket.io": "^4.8.4"
   },
   "devDependencies": {
+    "@apidevtools/swagger-parser": "^13.1.0",
     "@eslint/js": "^9.32.0",
     "@nestjs/cli": "^11.0.7",
     "@nestjs/testing": "^11.0.11",
@@ -62,6 +67,7 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^24.3.1",
     "@types/supertest": "^6.0.2",
+    "ajv": "^8.18.0",
     "eslint": "^9.32.0",
     "globals": "^16.3.0",
     "jest": "^30.0.5",
@@ -78,7 +84,13 @@
     "@prisma/config": {
       "effect": "3.22.1",
       "deepmerge-ts": "8.0.0"
-    }
+    },
+    "cross-spawn": "7.1.1",
+    "engine.io": "6.6.13",
+    "ws": "8.23.2",
+    "terser": "5.51.4",
+    "glob": "15.0.3",
+    "minimatch": "11.0.13"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"

@@ -12,6 +12,7 @@ import cookieParser from 'cookie-parser';
 import { randomInt, randomUUID } from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
+import { observeResponseContracts } from './observe-response-contracts';
 import { IS_PUBLIC_KEY } from '../src/common/decorators/public.decorator';
 import { ROLES_KEY } from '../src/common/decorators/roles.decorator';
 import {
@@ -28,6 +29,7 @@ import { NotificationsService } from '../src/modules/notifications/notifications
 
 describe('P7 Security, Auth Hardening, Outbox & IDOR Matrix Integration Suite (PG 18, no Redis)', () => {
   let app: NestExpressApplication;
+  let contracts: ReturnType<typeof observeResponseContracts>;
   let AppModuleClass: Type<unknown>;
   let prisma: PrismaService;
   let jwt: JwtService;
@@ -96,6 +98,7 @@ describe('P7 Security, Auth Hardening, Outbox & IDOR Matrix Integration Suite (P
     }).compile();
 
     app = moduleRef.createNestApplication<NestExpressApplication>();
+    contracts = observeResponseContracts(app);
     const cfg = app.get<ConfigService<AppConfiguration>>(ConfigService);
     app.set('trust proxy', cfg.getOrThrow('trustProxy', { infer: true }));
     app.useBodyParser('json', { limit: cfg.getOrThrow('requestBodyLimit', { infer: true }) });
@@ -125,6 +128,7 @@ describe('P7 Security, Auth Hardening, Outbox & IDOR Matrix Integration Suite (P
     );
     app.useGlobalInterceptors(new ClassSerializerInterceptor(app.get(Reflector)));
     await app.init();
+    contracts.initialize();
 
     prisma = app.get(PrismaService);
     jwt = app.get(JwtService);
@@ -195,6 +199,10 @@ describe('P7 Security, Auth Hardening, Outbox & IDOR Matrix Integration Suite (P
     );
   });
 
+  afterAll(() => {
+    expect(contracts?.errors).toEqual([]);
+    expect(contracts?.checked.has('PATCH /api/v1/notifications/read-all 401')).toBe(true);
+  });
   afterAll(async () => {
     if (app) {
       await app.close();

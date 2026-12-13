@@ -6,11 +6,12 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { Prisma, Role, UserStatus } from '@prisma/client';
+import { Role, UserStatus } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { PrismaService } from '../../database/prisma.service';
 import { RealtimeGateway } from '../../infrastructure/realtime/realtime.gateway';
 import { normalizeUzbekPhone } from '../../common/utils/phone.util';
+import { runSerializableTx } from '../../common/idempotency/idempotency.util';
 import { CreateAdminDto, UpdateAdminDto } from './dto/admin.dto';
 
 @Injectable()
@@ -167,7 +168,7 @@ export class AdminsService {
     const phoneChanged = Boolean(phone && phone !== current.phone);
     const securityChanged = Boolean(dto.role || statusVal || passwordHash || phoneChanged);
     try {
-      const updated = await this.prisma.$transaction(async (tx) => {
+      const updated = await runSerializableTx(this.prisma, async (tx) => {
         if (removesSuperAdmin) {
           const activeSuperAdmins = await tx.user.count({
             where: { role: Role.SUPER_ADMIN, status: UserStatus.ACTIVE },
@@ -211,7 +212,7 @@ export class AdminsService {
           },
         });
         return saved;
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      });
       if (securityChanged) {
         this.realtime?.disconnectUser(id);
       }
@@ -266,7 +267,7 @@ export class AdminsService {
     if (admin.status === UserStatus.ARCHIVED && action !== 'ADMIN_RESTORED') {
       throw new ConflictException('Archived admin must be restored before changing status');
     }
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const updated = await runSerializableTx(this.prisma, async (tx) => {
       if (admin.role === Role.SUPER_ADMIN && status !== UserStatus.ACTIVE) {
         const activeSuperAdmins = await tx.user.count({
           where: { role: Role.SUPER_ADMIN, status: UserStatus.ACTIVE },
@@ -295,7 +296,7 @@ export class AdminsService {
         },
       });
       return saved;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
     this.realtime?.disconnectUser(id);
     return updated;
   }

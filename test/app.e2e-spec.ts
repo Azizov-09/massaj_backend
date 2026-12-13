@@ -9,10 +9,12 @@ import { PrismaService } from '../src/database/prisma.service';
 import { Gender, PaymentMethod, Role, UserStatus } from '@prisma/client';
 import { SEED_DEFAULT_PASSWORD, SEED_IDS } from '../src/database/seed';
 import { trustedFrontendOrigins } from '../src/common/utils/http-config.util';
+import { observeResponseContracts } from './observe-response-contracts';
 
 describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
+  let contracts: ReturnType<typeof observeResponseContracts>;
 
   const testPassword = 'Password123456';
   let superAdminToken: string;
@@ -39,6 +41,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api/v1');
+    contracts = observeResponseContracts(app);
     app.use(cookieParser());
     app.enableCors({
       origin: trustedFrontendOrigins(),
@@ -55,6 +58,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
     );
 
     await app.init();
+    contracts.initialize();
     prisma = app.get(PrismaService);
 
     // Clean up test users / data if leftover from previous test run
@@ -271,12 +275,15 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
   });
 
   describe('Health Check (PostgreSQL & Redis)', () => {
-    it('GET /api/v1/health returns 200 with database and redis connected', async () => {
+    it('GET /api/v1/health reports PostgreSQL, migrations and the configured optional Redis profile', async () => {
       const res = await request(app.getHttpServer()).get('/api/v1/health').expect(200);
-      expect(res.body).toEqual({
+      expect(res.body).toMatchObject({
         status: 'ok',
-        database: 'connected',
-        redis: 'connected',
+        database: 'up',
+        migrations: { appliedCount: 18, unfinishedCount: 0, pendingCount: 0 },
+        redis: process.env.TEST_REDIS_DISABLED === 'true'
+          ? { optional: true, enabled: false, connected: false, status: 'disabled' }
+          : { optional: true, enabled: true, connected: true, status: 'connected' },
       });
     });
 
@@ -341,7 +348,7 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       const createdPaymentId = payment.body.payment.id as string;
       const [balance, transactions, debtors] = await Promise.all([
         request(app.getHttpServer()).get(`/api/v1/children/${SEED_IDS.children[0]}/balance`).set('Authorization', `Bearer ${accessToken}`).expect(200),
-        request(app.getHttpServer()).get('/api/v1/transactions').query({ childId: SEED_IDS.children[0] }).set('Authorization', `Bearer ${accessToken}`).expect(200),
+        request(app.getHttpServer()).get('/api/v1/transactions').query({ parentId: SEED_IDS.parents[0] }).set('Authorization', `Bearer ${accessToken}`).expect(200),
         request(app.getHttpServer()).get('/api/v1/debtors').set('Authorization', `Bearer ${accessToken}`).expect(200),
       ]);
       expect(balance.body[0].debt).toBe(300_000);
@@ -651,6 +658,16 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .expect(201);
       assignmentId = asgRes.body.id;
 
+      // Course creation reserves every slot. Free one before creating its replacement.
+      await request(app.getHttpServer()).post('/api/v1/appointments')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ childId, assignmentId, date: '2026-12-09', startTime: '10:00', idempotencyKey: `capacity-${childId}` })
+        .expect(409);
+      const reservations = await request(app.getHttpServer()).get('/api/v1/appointments')
+        .query({ assignmentId }).set('Authorization', `Bearer ${adminToken}`).expect(200);
+      await request(app.getHttpServer()).patch(`/api/v1/appointments/${reservations.body.items[0].id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`).send({ status: 'CANCELLED' }).expect(200);
+
       const res = await request(app.getHttpServer())
         .post('/api/v1/appointments')
         .set('Authorization', `Bearer ${adminToken}`)
@@ -664,20 +681,9 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         })
         .expect(201);
       appointmentId = res.body.id;
-      expect(res.body.child).toMatchObject({
-        id: childId,
-        firstName: 'E2E-Child',
-        lastName: 'Temirov',
-        fullName: 'E2E-Child Temirov',
-      });
-      expect(res.body.specialist).toMatchObject({
-        fullName: 'Admin E2E',
-        user: { fullName: 'Admin E2E' },
-      });
-      expect(res.body.service).toMatchObject({
-        id: serviceId,
-        name: 'E2E Pediatric Massage',
-        durationMinutes: 45,
+      expect(res.body).toMatchObject({
+        childId, childName: 'E2E-Child Temirov', specialistName: 'Admin E2E',
+        serviceId, serviceName: 'E2E Pediatric Massage', durationMinutes: 45,
       });
       expect(res.body.startAt).toBeDefined();
       expect(res.body.endAt).toBeDefined();
@@ -691,12 +697,8 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
       const scheduleRow = schedule.body.items.find((row: { id: string }) => row.id === appointmentId);
       expect(scheduleRow).toMatchObject({
         id: appointmentId,
-        child: { id: childId, fullName: 'E2E-Child Temirov' },
-        specialist: {
-          fullName: 'Admin E2E',
-          user: { fullName: 'Admin E2E' },
-        },
-        service: { id: serviceId, name: 'E2E Pediatric Massage', durationMinutes: 45 },
+        childId, childName: 'E2E-Child Temirov', specialistName: 'Admin E2E',
+        serviceId, serviceName: 'E2E Pediatric Massage', durationMinutes: 45,
         status: 'SCHEDULED',
       });
 
@@ -706,9 +708,9 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .expect(200);
       expect(detail.body).toMatchObject({
         id: scheduleRow.id,
-        child: scheduleRow.child,
-        specialist: scheduleRow.specialist,
-        service: scheduleRow.service,
+        childId: scheduleRow.childId, childName: scheduleRow.childName,
+        specialistId: scheduleRow.specialistId, specialistName: scheduleRow.specialistName,
+        serviceId: scheduleRow.serviceId, serviceName: scheduleRow.serviceName,
         startAt: scheduleRow.startAt,
         endAt: scheduleRow.endAt,
         status: scheduleRow.status,
@@ -1210,6 +1212,11 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .post(`/api/v1/parents/${parentProfileId}/restore`)
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(200);
+      await request(app.getHttpServer()).get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${parentToken}`).expect(401);
+      const relogin = await request(app.getHttpServer()).post('/api/v1/auth/login')
+        .send({ phone: '+998900000004', password: testPassword }).expect(200);
+      parentToken = relogin.body.accessToken as string;
     });
 
     it('returns 401 for anonymous retired route requests, 410 Gone for retired specialist management routes, and keeps specialist reads working', async () => {
@@ -1269,7 +1276,8 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .send({ role: 'SUPER_ADMIN', fullName: 'Escalated' })
         .expect(400);
 
-      const superAdmin = await prisma.user.findFirstOrThrow({ where: { role: Role.SUPER_ADMIN } });
+      const superAdmin = (await request(app.getHttpServer()).get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${superAdminToken}`).expect(200)).body;
       await request(app.getHttpServer())
         .patch(`/api/v1/admins/${superAdmin.id}`)
         .set('Authorization', `Bearer ${adminToken}`)
@@ -1312,5 +1320,10 @@ describe('Rehabilitation Center CRM (Comprehensive E2E Tests)', () => {
         .set('Authorization', `Bearer ${superAdminToken}`)
         .expect(410);
     });
+  });
+  it('matches documented schemas for real HTTP responses throughout the complete E2E workflow', () => {
+    expect(contracts.checked.size).toBeGreaterThan(20);
+    expect(contracts.checked.has('POST /api/v1/auth/logout 204')).toBe(true);
+    expect(contracts.errors).toEqual([]);
   });
 });

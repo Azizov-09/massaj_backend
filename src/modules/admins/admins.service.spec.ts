@@ -172,4 +172,17 @@ describe('AdminsService (Session Revocation & Realtime Disconnect)', () => {
     await expect(service.deactivate('super-2', 'super-1')).rejects.toThrow(ForbiddenException);
     expect(realtime.disconnectUser).not.toHaveBeenCalled();
   });
+
+  it.each(['update', 'deactivate'] as const)('rechecks the last owner after a serialization conflict in %s', async operation => {
+    prisma.user.findFirst.mockResolvedValue({ id: 'super-2', role: Role.SUPER_ADMIN, status: UserStatus.ACTIVE });
+    prisma.$transaction.mockRejectedValueOnce(Object.assign(new Error('serialization conflict'), { code: 'P2034' }));
+    prisma.user.count.mockResolvedValue(1);
+    const result = operation === 'update'
+      ? service.update('super-2', { status: UserStatus.INACTIVE }, 'super-1')
+      : service.deactivate('super-2', 'super-1');
+    await expect(result).rejects.toThrow(ForbiddenException);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(realtime.disconnectUser).not.toHaveBeenCalled();
+  });
 });

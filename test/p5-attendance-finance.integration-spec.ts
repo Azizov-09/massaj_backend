@@ -18,6 +18,7 @@ import {
 } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
+import { observeResponseContracts } from './observe-response-contracts';
 import { DomainErrorCode } from '../src/common/errors/domain-codes';
 import { GlobalExceptionFilter } from '../src/common/filters/global-exception.filter';
 import { JwtAuthGuard } from '../src/common/guards/jwt-auth.guard';
@@ -48,6 +49,7 @@ import { ServiceAssignmentsService } from '../src/modules/service-assignments/se
 
 describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suite (PostgreSQL 18)', () => {
   let app: INestApplication;
+  let contracts: ReturnType<typeof observeResponseContracts>;
   let prisma: PrismaService;
   let jwt: JwtService;
   let notificationsService: NotificationsService;
@@ -181,6 +183,7 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
     }).compile();
 
     app = moduleRef.createNestApplication();
+    contracts = observeResponseContracts(app);
     app.use((req: unknown, res: unknown, next: () => void) =>
       new RequestIdMiddleware().use(req as never, res as never, next),
     );
@@ -194,6 +197,7 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
       }),
     );
     await app.init();
+    contracts.initialize();
 
     prisma = app.get(PrismaService);
     jwt = app.get(JwtService);
@@ -427,6 +431,7 @@ describe('P5 Atomic Attendance, Family Wallet & Billing Cutover Integration Suit
     parentPagingToken = jwt.sign({ sub: ids.parentPagingUser, sid: ids.parentPagingSession, role: Role.PARENT, tv: 0 });
   });
 
+  afterAll(() => { expect(contracts?.errors).toEqual([]); });
   afterAll(async () => {
     // Non-destructive: all fixture IDs are random UUIDs per run; no cleanup needed.
     if (prisma) {

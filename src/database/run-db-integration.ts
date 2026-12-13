@@ -29,15 +29,22 @@ export function assertP3bIntegrationDatabaseUrl(rawUrl: string | undefined): Ver
   const port = parsed.port ? Number(parsed.port) : 5432;
   const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
   const username = decodeURIComponent(parsed.username);
+  const isolatedPort = process.env.MASSAJ_TEST_PG_PORT;
+  const expectedPort = port === 5432 ? 5432 : Number(isolatedPort);
+  if (port !== 5432 && (
+    isolatedPort === undefined ||
+    process.env.NODE_ENV !== 'test' || process.env.TEST_DATABASE_URL !== rawUrl.trim() ||
+    !Number.isInteger(expectedPort) || expectedPort < 1024 || expectedPort > 65535
+  )) throw new Error('Fail-closed: a separate local test port requires NODE_ENV=test and matching TEST_DATABASE_URL');
 
   if (
     host !== '127.0.0.1' ||
-    port !== 5432 ||
+    port !== expectedPort ||
     databaseName !== 'massaj_p3b_test' ||
     username !== 'p3b_tester'
   ) {
     throw new Error(
-      `Fail-closed: integration target mismatch. Expected user=p3b_tester, host=127.0.0.1, port=5432, db=massaj_p3b_test; got user=${username}, host=${host}, port=${port}, db=${databaseName}`,
+      `Fail-closed: integration target mismatch. Expected user=p3b_tester, host=127.0.0.1, port=${expectedPort}, db=massaj_p3b_test; got user=${username}, host=${host}, port=${port}, db=${databaseName}`,
     );
   }
 

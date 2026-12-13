@@ -14,6 +14,7 @@ import {
 } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
+import { observeResponseContracts } from './observe-response-contracts';
 import { GlobalExceptionFilter } from '../src/common/filters/global-exception.filter';
 import { JwtAuthGuard } from '../src/common/guards/jwt-auth.guard';
 import { RolesGuard } from '../src/common/guards/roles.guard';
@@ -33,6 +34,7 @@ import { ServiceAssignmentsService } from '../src/modules/service-assignments/se
 
 describe('P4 ServiceAssignments & Appointments Integration Suite (PostgreSQL 18)', () => {
   let app: INestApplication;
+  let contracts: ReturnType<typeof observeResponseContracts>;
   let prisma: PrismaService;
   let jwt: JwtService;
 
@@ -107,6 +109,7 @@ describe('P4 ServiceAssignments & Appointments Integration Suite (PostgreSQL 18)
     }).compile();
 
     app = moduleRef.createNestApplication();
+    contracts = observeResponseContracts(app);
     app.use((req: any, res: any, next: () => void) => new RequestIdMiddleware().use(req, res, next));
     app.setGlobalPrefix('api/v1');
     app.useGlobalPipes(
@@ -118,6 +121,7 @@ describe('P4 ServiceAssignments & Appointments Integration Suite (PostgreSQL 18)
       }),
     );
     await app.init();
+    contracts.initialize();
 
     prisma = app.get(PrismaService);
     jwt = app.get(JwtService);
@@ -268,6 +272,7 @@ describe('P4 ServiceAssignments & Appointments Integration Suite (PostgreSQL 18)
     otherParentToken = jwt.sign({ sub: ids.otherParentUser, sid: ids.otherParentSession, role: Role.PARENT, tv: 0 });
   });
 
+  afterAll(() => { expect(contracts?.errors).toEqual([]); });
   afterAll(async () => {
     // Non-destructive: all fixture IDs are random UUIDs per run; no cleanup needed.
     if (prisma) {
