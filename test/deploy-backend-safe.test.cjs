@@ -14,18 +14,21 @@ for (const scenario of ['success', 'build-failure', 'backup-failure', 'migration
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'massaj-deploy-safety-'));
     const current = path.join(temporary, 'current'); fs.mkdirSync(current);
     fs.writeFileSync(path.join(current, '.env'), 'DATABASE_URL=postgresql://synthetic:unused@127.0.0.1:5432/child_rehab_crm\nPORT=3000\n');
+    const sourceRepo = path.join(temporary, 'checkout'); fs.mkdirSync(sourceRepo);
     const sha = 'a'.repeat(40), calls = [];
     let history = 'original-schema';
     let running = { name: 'massaj-backend', pm2_env: { status: 'online', pm_cwd: current,
-      pm_exec_path: path.join(current, 'dist/main.js'), env: {}, exec_mode: 'fork_mode' } };
+      pm_exec_path: path.join(current, 'dist/main.js'), env: { MASSAJ_SOURCE_REPO: sourceRepo }, exec_mode: 'fork_mode' } };
     const fakeProcess = { platform: 'linux', versions: { node: '24.11.1' }, pid: process.pid, exitCode: 0,
       env: { MASSAJ_RELEASE_SHA: sha, MASSAJ_RELEASES_DIR: path.join(temporary, 'releases') } };
     function spawnSync(command, args, options) {
       calls.push([command, ...args]);
+      if (command === 'git') assert.equal(options.cwd, sourceRepo, 'Git must use the retained checkout, not the archived running release');
       let status = 0, stdout = '';
       if (command === 'pm2' && args[0] === 'jlist') stdout = JSON.stringify([running]);
       else if (command === 'pm2' && args[0] === 'startOrRestart') {
         const config = JSON.parse(fs.readFileSync(args[1], 'utf8')).apps[0];
+        assert.equal(config.env.MASSAJ_SOURCE_REPO, sourceRepo);
         running = { name: config.name, pm2_env: { status: 'online', pm_cwd: config.cwd, pm_exec_path: config.script } };
       } else if (command === 'psql') {
         stdout = args.at(-1).includes('server_version') ? '16.16' : args.at(-1).includes('pg_stat_activity') ? '0' : history;

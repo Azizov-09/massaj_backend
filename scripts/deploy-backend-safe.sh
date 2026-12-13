@@ -44,10 +44,11 @@ assert.equal(candidates.length, 1, 'Expected one active backend; set MASSAJ_PM2_
 const previous = candidates[0];
 const name = previous.name;
 const current = fs.realpathSync(previous.pm2_env.pm_cwd);
-const envFile = path.join(current, '.env');
+const sourceRepo = fs.realpathSync(previous.pm2_env.env?.MASSAJ_SOURCE_REPO || current);
+const envFile = fs.realpathSync(path.join(current, '.env'));
 assert.ok(fs.statSync(envFile).isFile(), 'Existing backend .env is required');
 const runtime = { ...process.env, ...parseEnv(fs.readFileSync(envFile, 'utf8')), ...previous.pm2_env.env,
-  NODE_ENV: 'production', NODE_OPTIONS: '--max-old-space-size=384' };
+  NODE_ENV: 'production', NODE_OPTIONS: '--max-old-space-size=384', MASSAJ_SOURCE_REPO: sourceRepo };
 const target = new URL(runtime.DATABASE_URL);
 assert.ok(['postgres:', 'postgresql:'].includes(target.protocol));
 assert.ok(['127.0.0.1', 'localhost'].includes(target.hostname), 'Expected the local VPS PostgreSQL server');
@@ -61,8 +62,8 @@ for (const binary of ['git', 'npm', 'pm2', 'pg_dump', 'pg_restore', 'psql', 'cur
 assert.ok(capture('psql', ['-XAt', '-c', 'SHOW server_version'], pgEnv).startsWith('16.'), 'PostgreSQL 16 server required');
 assert.match(capture('pg_dump', ['--version']), /\b16\./, 'Use PostgreSQL 16 client tools');
 assert.match(capture('pg_restore', ['--version']), /\b16\./);
-assert.equal(capture('git', ['status', '--porcelain', '--untracked-files=no'], process.env, current), '', 'Tracked local edits must be preserved first');
-const base = process.env.MASSAJ_RELEASES_DIR || path.join(path.dirname(current), 'massaj-backend-releases');
+assert.equal(capture('git', ['status', '--porcelain', '--untracked-files=no'], process.env, sourceRepo), '', 'Tracked local edits must be preserved first');
+const base = process.env.MASSAJ_RELEASES_DIR || path.join(path.dirname(sourceRepo), 'massaj-backend-releases');
 fs.mkdirSync(base, { recursive: true, mode: 0o700 });
 const disk = fs.statfsSync(base);
 assert.ok(disk.bavail * disk.bsize >= 1500 * 1024 * 1024, 'At least 1.5 GB free disk space is required before preparing the release');
@@ -115,10 +116,10 @@ run('pm2',['save']);console.log('Rollback health: PASS');
   console.log(`Rollback command: bash ${launcher}`);
 }
 try {
-  run('fetch', 'git', ['fetch', 'origin', 'final-backend'], process.env, current);
-  assert.equal(capture('git', ['rev-parse', 'origin/final-backend'], process.env, current), sha, 'Remote branch differs from reviewed commit');
+  run('fetch', 'git', ['fetch', 'origin', 'final-backend'], process.env, sourceRepo);
+  assert.equal(capture('git', ['rev-parse', 'origin/final-backend'], process.env, sourceRepo), sha, 'Remote branch differs from reviewed commit');
   const archive = path.join(logDir, 'release.tar');
-  run('archive', 'git', ['archive', '--format=tar', '--output', archive, sha], process.env, current);
+  run('archive', 'git', ['archive', '--format=tar', '--output', archive, sha], process.env, sourceRepo);
   run('extract', 'tar', ['-xf', archive, '-C', release]);
   fs.symlinkSync(envFile, path.join(release, '.env'));
   run('install', 'npm', ['ci', '--include=dev', '--no-audit', '--no-fund', '--offline=false'], runtime, release);
