@@ -1,7 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ServiceStatus } from '@prisma/client';
-import { Transform, Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Length, Max, Min } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsEnum, IsInt, IsOptional, IsString, Length, Max, Min, ValidateIf } from 'class-validator';
+import { transformNumberInput } from '../../../common/utils/number-input.util';
 
 const emptyStringToNull = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() || null : value;
@@ -21,14 +22,14 @@ export class CreateServiceDto {
   description?: string | null;
 
   @ApiProperty({ description: 'Duration in minutes' })
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(480)
   durationMinutes!: number;
 
   @ApiProperty({ description: 'Positive whole price in UZS; do not multiply by 100' })
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(0)
   @Max(2_000_000_000)
@@ -51,16 +52,16 @@ export class UpdateServiceDto {
   description?: string | null;
 
   @ApiPropertyOptional({ description: 'Duration in minutes' })
-  @IsOptional()
-  @Type(() => Number)
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(480)
   durationMinutes?: number;
 
   @ApiPropertyOptional({ description: 'Positive whole price in UZS; do not multiply by 100' })
-  @IsOptional()
-  @Type(() => Number)
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(0)
   @Max(2_000_000_000)

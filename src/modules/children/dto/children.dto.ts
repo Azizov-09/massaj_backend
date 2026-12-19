@@ -24,7 +24,7 @@ export class CreateChildDto {
   lastName?: string;
 
   @ApiProperty({ description: 'Child birth date (YYYY-MM-DD)' })
-  @IsDateString()
+  @IsDateString({ strict: true })
   birthDate!: string;
 
   @ApiProperty({ enum: Gender, description: 'Child biological gender' })
@@ -63,7 +63,7 @@ export class UpdateChildDto {
 
   @ApiPropertyOptional({ description: 'Child birth date (YYYY-MM-DD)' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   birthDate?: string;
 
   @ApiPropertyOptional({ enum: Gender, description: 'Child biological gender' })

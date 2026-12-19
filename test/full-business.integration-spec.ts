@@ -71,6 +71,16 @@ describe('Full real PostgreSQL family business flow and exact financial reconcil
     expect(await db.parent.count({ where: { id: family } })).toBe(1);
     parentToken = (await request(app.getHttpServer()).post('/api/v1/auth/login').send({ phone: '+998909999902', password }).expect(200)).body.accessToken;
     children = [];
+    const childCountBeforeValidation = await db.child.count();
+    await request(app.getHttpServer()).post('/api/v1/children').set('Authorization', `Bearer ${ownerToken}`)
+      .send({ firstName: 'Invalid calendar', birthDate: '2025-02-31', gender: 'MALE' }).expect(400);
+    expect(await db.child.count()).toBe(childCountBeforeValidation);
+    const servicesBeforeValidation = await db.service.count();
+    for (const price of ['', true, false, null, [], {}]) {
+      await request(app.getHttpServer()).post('/api/v1/services').set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Invalid number', durationMinutes: 30, price }).expect(400);
+    }
+    expect(await db.service.count()).toBe(servicesBeforeValidation);
     for (const firstName of ['SyntheticOne', 'SyntheticTwo']) {
       const child = await post('/children', { firstName, birthDate: '2021-01-01', gender: 'MALE' });
       await post(`/children/${child.id}/parents/${family}`, { relationship: 'Mother', isPrimary: true }); children.push(child.id);
@@ -106,7 +116,7 @@ describe('Full real PostgreSQL family business flow and exact financial reconcil
     const course = (await get('/children/' + children[0] + '/service-assignments')).find((row: { id: string }) => row.id === assignments[0]!.id);
     expect(course).toMatchObject({ completedSessions: 2, remainingSessions: 0 });
     const before = await db.payment.count();
-    for (const amount of [0, -1, 0.5, 2000000001]) await request(app.getHttpServer()).post('/api/v1/payments/top-up').set('Authorization', `Bearer ${ownerToken}`).send({ parentId: family, amount, method: 'CASH', idempotencyKey: randomUUID() }).expect(400);
+    for (const amount of [0, -1, 0.5, 2000000001, true, false, '', null, [], {}]) await request(app.getHttpServer()).post('/api/v1/payments/top-up').set('Authorization', `Bearer ${ownerToken}`).send({ parentId: family, amount, method: 'CASH', idempotencyKey: randomUUID() }).expect(400);
     expect(await db.payment.count()).toBe(before);
     const payments = await db.payment.count({ where: { parentId: family } });
     const ledgerCount = await db.transaction.count({ where: { parentId: family } });

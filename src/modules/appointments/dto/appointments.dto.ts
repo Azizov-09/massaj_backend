@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AppointmentStatus, AttendanceStatus } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { transformNumberInput } from '../../../common/utils/number-input.util';
 import {
   IsEnum,
   IsIn,
@@ -79,7 +80,7 @@ export class CommitAttendanceDto {
   note?: string | null;
 
   @ApiProperty({ description: 'Optimistic lock appointment.version' })
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(0)
   expectedVersion!: number;

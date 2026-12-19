@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AttendanceStatus } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { transformNumberInput } from '../../../common/utils/number-input.util';
 import { IsDateString, IsEnum, IsInt, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 
 export class CreateAttendanceDto {
@@ -30,7 +31,7 @@ export class CreateAttendanceDto {
 
   @ApiPropertyOptional({ description: 'Optional date of attendance (ISO 8601)' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   date?: string;
 }
 
@@ -89,7 +90,7 @@ export class CreateAssessmentDto {
   @ApiPropertyOptional({ description: 'Movement score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -98,7 +99,7 @@ export class CreateAssessmentDto {
   @ApiPropertyOptional({ description: 'Coordination score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -107,7 +108,7 @@ export class CreateAssessmentDto {
   @ApiPropertyOptional({ description: 'Flexibility score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -116,7 +117,7 @@ export class CreateAssessmentDto {
   @ApiPropertyOptional({ description: 'Activity tolerance score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -125,7 +126,7 @@ export class CreateAssessmentDto {
   @ApiPropertyOptional({ description: 'Session response score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -138,7 +139,7 @@ export class CreateAssessmentDto {
 
   @ApiPropertyOptional({ description: 'When the assessment was performed (ISO 8601); cannot be in the future' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   assessedAt?: string;
 }
 
@@ -176,7 +177,7 @@ export class UpdateAssessmentDto {
   @ApiPropertyOptional({ description: 'Movement score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -185,7 +186,7 @@ export class UpdateAssessmentDto {
   @ApiPropertyOptional({ description: 'Coordination score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -194,7 +195,7 @@ export class UpdateAssessmentDto {
   @ApiPropertyOptional({ description: 'Flexibility score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -203,7 +204,7 @@ export class UpdateAssessmentDto {
   @ApiPropertyOptional({ description: 'Activity tolerance score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -212,7 +213,7 @@ export class UpdateAssessmentDto {
   @ApiPropertyOptional({ description: 'Session response score (1..5, nullable)', nullable: true, minimum: 1, maximum: 5 })
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -247,7 +248,7 @@ export class CreateProgressDto {
 
   @ApiPropertyOptional({ description: 'When the clinical progress occurred (ISO 8601); cannot be in the future' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   occurredAt?: string;
 }
 
@@ -266,7 +267,7 @@ export class UpdateProgressDto {
 
   @ApiPropertyOptional({ description: 'When the clinical progress occurred (ISO 8601); cannot be in the future' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   occurredAt?: string;
 }
 
@@ -283,12 +284,12 @@ export class ClinicalListQueryDto {
 
   @ApiPropertyOptional({ description: 'Start of clinical date range (ISO 8601)' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   from?: string;
 
   @ApiPropertyOptional({ description: 'End of clinical date range (ISO 8601)' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   to?: string;
 
   @ApiPropertyOptional({ default: 1 })
@@ -322,12 +323,12 @@ export class AttendanceListQueryDto extends ClinicalListQueryDto {
 export class ChildClinicalHistoryQueryDto {
   @ApiPropertyOptional({ description: 'Start of clinical date range (ISO 8601)' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   from?: string;
 
   @ApiPropertyOptional({ description: 'End of clinical date range (ISO 8601)' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   to?: string;
 
   @ApiPropertyOptional({ default: 1 })

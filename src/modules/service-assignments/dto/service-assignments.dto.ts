@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { transformNumberInput } from '../../../common/utils/number-input.util';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -25,7 +26,7 @@ export class CreateServiceAssignmentDto {
   serviceId!: string;
 
   @ApiProperty({ description: 'Total number of sessions (positive integer up to MAX_ASSIGNMENT_SESSIONS)' })
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   totalSessions!: number;
@@ -68,7 +69,7 @@ export class CreateServiceAssignmentDto {
 
 export class ExtendServiceAssignmentDto {
   @ApiProperty({ description: 'Additional positive integer sessions to append' })
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   additionalSessions!: number;

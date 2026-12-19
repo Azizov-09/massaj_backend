@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { PaymentMethod } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { transformNumberInput } from '../../../common/utils/number-input.util';
 import {
   IsDateString,
   IsEnum,
@@ -21,7 +22,7 @@ export class TopUpWalletDto {
   parentId!: string;
 
   @ApiProperty({ description: 'Positive whole amount in UZS (1..2,000,000,000)' })
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(2_000_000_000)
@@ -40,7 +41,7 @@ export class TopUpWalletDto {
 
   @ApiPropertyOptional({ description: 'Timestamp when payment was received (ISO 8601)' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   paidAt?: string;
 
   @ApiProperty({ description: 'Client-generated idempotency key (8..255 chars)' })
@@ -62,7 +63,7 @@ export class RecordPaymentDto extends TopUpWalletDto {
 
 export class RefundDto {
   @ApiProperty({ description: 'Positive whole refund amount in UZS (1..2,000,000,000)' })
-  @Type(() => Number)
+  @Transform(transformNumberInput)
   @IsInt()
   @Min(1)
   @Max(2_000_000_000)
